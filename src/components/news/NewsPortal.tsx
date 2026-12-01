@@ -425,119 +425,117 @@ export default function NewsPortal({ onGoToHome }: NewsPortalProps) {
   return (
     <div className="space-y-8 animate-fade-in max-w-7xl mx-auto pb-16">
       {/* Top Banner */}
-      <div className="relative rounded-3xl bg-[#0a1c3e] text-white p-8 md:p-12 overflow-hidden shadow-2xl border border-[#c5a880]/30">
+      <div className="relative rounded-3xl bg-[#0a1c3e] text-white p-6 md:p-10 overflow-hidden shadow-2xl border border-[#c5a880]/30 space-y-6">
         <div className="absolute top-0 right-0 -mr-16 -mt-16 w-80 h-80 bg-brand-gold/10 rounded-full blur-3xl pointer-events-none" />
         <div className="absolute bottom-0 left-1/3 w-64 h-64 bg-emerald-500/10 rounded-full blur-2xl pointer-events-none" />
 
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div className="space-y-3 max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-gold/15 border border-brand-gold/30 text-brand-gold text-[10px] font-tech uppercase tracking-widest">
-              <Newspaper className="w-3.5 h-3.5" />
-              <span>{tText('Official State Information Media', "Organo d'Informazione Sovrana")}</span>
-            </div>
-
-            <h1 className="text-3xl md:text-5xl font-serif font-bold text-brand-gold tracking-tight leading-tight">
-              {tText('Official State News & Chronicle', 'Giornale di Stato & Cronaca Sovrana')}
-            </h1>
-
-            <p className="text-slate-300 text-xs md:text-sm leading-relaxed font-light">
-              {tText('Verified news, legislative reforms, official reports and analysis by community Reporters moderated by Digital Custodians.', 'Notizie verificate, riforme legislative, reportage ufficiali e approfondimenti curati dai Cronisti della comunità con la moderazione garante dei Custodi Digitali.')}
-            </p>
+        <div className="relative z-10 space-y-3">
+          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-brand-gold/15 border border-brand-gold/30 text-brand-gold text-[10px] font-tech uppercase tracking-widest shadow-xs">
+            <Newspaper className="w-3.5 h-3.5" />
+            <span>{tText('Official State Information Media', "Organo d'Informazione Sovrana")}</span>
           </div>
 
-          {/* Action Buttons for Cronisti, Custodi & Candidati */}
-          {isLoggedIn && (
-            <div className="flex flex-col sm:flex-row md:flex-col lg:flex-row gap-3 shrink-0">
-              {/* Scrivi Notizia e Genera con IA (Reserved for Authorized Cronisti & Admins) */}
-              {isCronista && (
-                <>
-                  <button
-                    onClick={() => {
-                      setArticleToEdit(null);
-                      setIsArticleFormOpen(true);
-                    }}
-                    className="px-5 py-3 rounded-2xl bg-brand-gold text-[#0a1c3e] font-bold text-xs uppercase tracking-wider hover:bg-white transition cursor-pointer flex items-center justify-center gap-2 shadow-lg border border-brand-gold"
-                  >
-                    <PenTool className="w-4 h-4" />
-                    <span>{tText('+ Write Article', '+ Scrivi Notizia')}</span>
-                  </button>
+          <h1 className="text-3xl sm:text-4xl md:text-5xl font-serif font-bold text-brand-gold tracking-tight leading-tight">
+            {tText('Official State News & Chronicle', 'Giornale di Stato & Cronaca Sovrana')}
+          </h1>
 
-                  <button
-                    onClick={() => {
-                      setArticleToEdit(null);
-                      setIsArticleFormOpen(true);
-                    }}
-                    className="px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-400 via-brand-gold to-amber-300 text-[#0a1c3e] font-extrabold text-xs uppercase tracking-wider hover:brightness-110 transition cursor-pointer flex items-center justify-center gap-2 shadow-lg border border-amber-300 animate-pulse"
-                  >
-                    <Sparkles className="w-4 h-4 text-[#0a1c3e]" />
-                    <span>{tText('✨ Create with AI', '✨ Crea con IA')}</span>
-                  </button>
-                </>
-              )}
-
-              {/* Candidati come Cronista (Reserved for Normal Logged-In Citizens) */}
-              {!isCronista && (
-                <button
-                  onClick={() => setIsCandidacyModalOpen(true)}
-                  className="px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-brand-gold text-[#0a1c3e] font-bold text-xs uppercase tracking-wider hover:brightness-110 transition cursor-pointer flex items-center justify-center gap-2 shadow-lg border border-amber-300"
-                >
-                  <UserCheck className="w-4 h-4" />
-                  <span>{tText('Apply as Local Reporter', 'Candidati come Cronista Locale')}</span>
-                </button>
-              )}
-
-              {/* Debugger Media Button */}
-              <button
-                onClick={() => setIsDebuggerModalOpen(true)}
-                className="px-4 py-3 rounded-2xl bg-sky-600/90 hover:bg-sky-500 text-white font-bold text-xs uppercase tracking-wider transition cursor-pointer flex items-center justify-center gap-2 border border-sky-400/50 shadow-lg shrink-0"
-                title="Apri la Console Debugger per ispezionare e testare le 6 piattaforme media"
-              >
-                <Bug className="w-4 h-4 text-sky-200 animate-pulse" />
-                <span>{tText('Media Debugger', '🛠️ Debugger Media')}</span>
-              </button>
-
-              {/* DB Sync Diagnostic Console Button */}
-              <button
-                onClick={() => setIsSyncModalOpen(true)}
-                className="px-4 py-3 rounded-2xl bg-indigo-600/90 hover:bg-indigo-500 text-white font-bold text-xs uppercase tracking-wider transition cursor-pointer flex items-center justify-center gap-2 border border-indigo-400/50 shadow-lg shrink-0"
-                title="Apri la Console Diagnostica di Sincronizzazione Database Notizie"
-              >
-                <Activity className="w-4 h-4 text-amber-300 animate-pulse" />
-                <span>{tText('Sync Diagnostics', '🛠️ Diagnostica Sync DB')}</span>
-              </button>
-
-              {/* Gestione Categorie (Reserved for Cronisti / Custodi) */}
-              {(isCronista || isCustode) && (
-                <button
-                  onClick={() => setIsCategoryModalOpen(true)}
-                  className="px-4 py-3 rounded-2xl bg-white/10 text-white hover:bg-white/20 font-bold text-xs uppercase tracking-wider transition cursor-pointer flex items-center justify-center gap-2 border border-white/20"
-                >
-                  <FolderPlus className="w-4 h-4 text-brand-gold" />
-                  <span>{tText('Categories', 'Categorie')}</span>
-                </button>
-              )}
-
-              {/* Moderazione Custodi (Reserved for Custodi) */}
-              {isCustode && (
-                <button
-                  onClick={() => setIsModerationModalOpen(true)}
-                  className="px-4 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider transition cursor-pointer flex items-center justify-center gap-2 shadow-lg relative"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>{tText('Moderation', 'Moderazione')}</span>
-                  {pendingCount > 0 && (
-                    <span className="bg-amber-400 text-[#0a1c3e] font-bold text-[10px] w-5 h-5 rounded-full flex items-center justify-center animate-pulse ml-1">
-                      {pendingCount}
-                    </span>
-                  )}
-                </button>
-              )}
-            </div>
-          )}
+          <p className="text-slate-300 text-xs sm:text-sm leading-relaxed font-light max-w-3xl">
+            {tText('Verified news, legislative reforms, official reports and analysis by community Reporters moderated by Digital Custodians.', 'Notizie verificate, riforme legislative, reportage ufficiali e approfondimenti curati dai Cronisti della comunità con la moderazione garante dei Custodi Digitali.')}
+          </p>
         </div>
 
+        {/* Action Buttons Bar for Cronisti, Custodi & Candidati */}
+        {isLoggedIn && (
+          <div className="relative z-10 pt-5 border-t border-white/10 flex flex-wrap items-center gap-2.5">
+            {/* Scrivi Notizia e Genera con IA */}
+            {isCronista && (
+              <>
+                <button
+                  onClick={() => {
+                    setArticleToEdit(null);
+                    setIsArticleFormOpen(true);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-brand-gold text-[#0a1c3e] font-bold text-xs uppercase tracking-wider hover:bg-white transition cursor-pointer flex items-center gap-2 shadow-md border border-brand-gold"
+                >
+                  <PenTool className="w-4 h-4" />
+                  <span>{tText('+ Write Article', '+ Scrivi Notizia')}</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    setArticleToEdit(null);
+                    setIsArticleFormOpen(true);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 via-brand-gold to-amber-300 text-[#0a1c3e] font-extrabold text-xs uppercase tracking-wider hover:brightness-110 transition cursor-pointer flex items-center gap-2 shadow-md border border-amber-300 animate-pulse"
+                >
+                  <Sparkles className="w-4 h-4 text-[#0a1c3e]" />
+                  <span>{tText('✨ Create with AI', '✨ Crea con IA')}</span>
+                </button>
+              </>
+            )}
+
+            {/* Candidati come Cronista */}
+            {!isCronista && (
+              <button
+                onClick={() => setIsCandidacyModalOpen(true)}
+                className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-brand-gold text-[#0a1c3e] font-bold text-xs uppercase tracking-wider hover:brightness-110 transition cursor-pointer flex items-center gap-2 shadow-md border border-amber-300"
+              >
+                <UserCheck className="w-4 h-4" />
+                <span>{tText('Apply as Local Reporter', 'Candidati come Cronista Locale')}</span>
+              </button>
+            )}
+
+            {/* Debugger Media Button */}
+            <button
+              onClick={() => setIsDebuggerModalOpen(true)}
+              className="px-3.5 py-2.5 rounded-xl bg-sky-600/90 hover:bg-sky-500 text-white font-bold text-xs uppercase tracking-wider transition cursor-pointer flex items-center gap-1.5 border border-sky-400/50 shadow-md"
+              title="Apri la Console Debugger per ispezionare e testare le 6 piattaforme media"
+            >
+              <Bug className="w-3.5 h-3.5 text-sky-200 animate-pulse" />
+              <span>{tText('Media Debugger', '🛠️ Debugger Media')}</span>
+            </button>
+
+            {/* DB Sync Diagnostic Console Button */}
+            <button
+              onClick={() => setIsSyncModalOpen(true)}
+              className="px-3.5 py-2.5 rounded-xl bg-indigo-600/90 hover:bg-indigo-500 text-white font-bold text-xs uppercase tracking-wider transition cursor-pointer flex items-center gap-1.5 border border-indigo-400/50 shadow-md"
+              title="Apri la Console Diagnostica di Sincronizzazione Database Notizie"
+            >
+              <Activity className="w-3.5 h-3.5 text-amber-300 animate-pulse" />
+              <span>{tText('Sync Diagnostics', '🛠️ Diagnostica Sync DB')}</span>
+            </button>
+
+            {/* Gestione Categorie */}
+            {(isCronista || isCustode) && (
+              <button
+                onClick={() => setIsCategoryModalOpen(true)}
+                className="px-3.5 py-2.5 rounded-xl bg-white/10 text-white hover:bg-white/20 font-bold text-xs uppercase tracking-wider transition cursor-pointer flex items-center gap-1.5 border border-white/20"
+              >
+                <FolderPlus className="w-4 h-4 text-brand-gold" />
+                <span>{tText('Categories', 'Categorie')}</span>
+              </button>
+            )}
+
+            {/* Moderazione Custodi */}
+            {isCustode && (
+              <button
+                onClick={() => setIsModerationModalOpen(true)}
+                className="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider transition cursor-pointer flex items-center gap-1.5 shadow-md relative"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>{tText('Moderation', 'Moderazione')}</span>
+                {pendingCount > 0 && (
+                  <span className="bg-amber-400 text-[#0a1c3e] font-bold text-[10px] w-4 h-4 rounded-full flex items-center justify-center animate-pulse ml-1">
+                    {pendingCount}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* ROLE PERMISSION BADGES BAR */}
-        <div className="mt-8 pt-6 border-t border-white/10 flex flex-wrap items-center justify-between gap-4 text-xs">
+        <div className="pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-4 text-xs">
           <div className="flex items-center gap-2 text-slate-300">
             <UserCheck className="w-4 h-4 text-brand-gold" />
             <span>{tText('Current Role:', 'Ruolo Attuale:')}</span>
