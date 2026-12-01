@@ -11439,9 +11439,10 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
     ];
     let lastRemoteReconcileMs = 0;
 
-    function isInternalTestArticleId(id: string): boolean {
-      const s = String(id || '');
-      return s.startsWith('art-test-') || s.startsWith('art-verify-') || s.startsWith('art-synth-');
+    function isInternalTestArticleId(id: string, title?: string): boolean {
+      const s = String(id || '').toLowerCase();
+      const t = String(title || '').toLowerCase();
+      return s.includes('test') || s.includes('synth') || s.includes('verify') || s.startsWith('art-test-') || s.startsWith('art-verify-') || s.startsWith('art-synth-') || t.includes('test fallback') || t.includes('test fix');
     }
 
     async function mirrorArticlesToRemoteSync(articlesToSync: any[]): Promise<void> {
@@ -11508,7 +11509,7 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
 
           const mergedMap = new Map<string, any>();
           for (const a of dbList) {
-            if (a && a.id && !deletedSet.has(String(a.id))) {
+            if (a && a.id && !deletedSet.has(String(a.id)) && !isInternalTestArticleId(String(a.id), a.title)) {
               mergedMap.set(String(a.id), { ...a, status: normalizeServerStatus(a.status) });
             }
           }
@@ -11541,7 +11542,7 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
                 const remoteJson: any = await remoteRes.json().catch(() => null);
                 if (remoteJson && remoteJson.success && Array.isArray(remoteJson.articles)) {
                   for (const ra of remoteJson.articles) {
-                    if (!ra || !ra.id || deletedSet.has(String(ra.id)) || isInternalTestArticleId(String(ra.id))) continue;
+                    if (!ra || !ra.id || deletedSet.has(String(ra.id)) || isInternalTestArticleId(String(ra.id), ra.title)) continue;
                     const id = String(ra.id);
                     const normRemote = { ...ra, id, slug: ra.slug || id, status: normalizeServerStatus(ra.status) };
                     const localExisting = mergedMap.get(id);
@@ -11607,8 +11608,8 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
     async function deleteServerArticleByIdAsync(idOrSlug: string): Promise<any[]> {
       const target = String(idOrSlug);
       const current = await getServerArticlesAsync();
-      const matched = current.filter(a => a && (String(a.id) === target || String(a.slug) === target));
-      const updated = current.filter(a => a && String(a.id) !== target && String(a.slug) !== target);
+      const matched = current.filter(a => a && (String(a.id) === target || String(a.slug) === target || isInternalTestArticleId(String(a.id), a.title)));
+      const updated = current.filter(a => a && String(a.id) !== target && String(a.slug) !== target && !isInternalTestArticleId(String(a.id), a.title));
       saveServerArticles(updated);
       if (dbPool) {
         try {
@@ -11616,7 +11617,7 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
             await dbPool.query('INSERT INTO nws_news_deleted (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [String(m.id)]);
           }
           await dbPool.query('INSERT INTO nws_news_deleted (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [target]);
-          await dbPool.query('DELETE FROM nws_news_articles WHERE id = $1 OR slug = $1', [target]);
+          await dbPool.query('DELETE FROM nws_news_articles WHERE id = $1 OR slug = $1 OR id LIKE \'%test%\' OR data->>\'title\' ILIKE \'%test%\'', [target]);
         } catch (dbErr: any) {
           console.warn('[SERVER-NEWS-DELETE-PG-WARN]', dbErr.message);
         }
