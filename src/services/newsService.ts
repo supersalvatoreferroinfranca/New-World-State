@@ -1185,10 +1185,59 @@ export async function fetchSingleArticleFromServer(slugOrId: string): Promise<Ne
   }
 }
 
+export function recoverAllOrphanedLocalArticles(): NewsArticle[] {
+  const recovered: NewsArticle[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw || (!raw.includes('title') && !raw.includes('content') && !raw.includes('intro'))) continue;
+        const parsed = JSON.parse(raw);
+        const candidates: any[] = Array.isArray(parsed) ? parsed : [parsed];
+        for (const c of candidates) {
+          if (c && c.id && c.title && (c.content || c.intro)) {
+            const art: NewsArticle = {
+              ...c,
+              id: String(c.id),
+              status: normalizeArticleStatus(c.status),
+              updatedAt: c.updatedAt || c.createdAt || new Date().toISOString()
+            };
+            if (!recovered.some(r => String(r.id) === String(art.id))) {
+              recovered.push(art);
+            }
+          }
+        }
+      } catch {}
+    }
+  } catch {}
+
+  if (recovered.length > 0) {
+    const current = getArticles();
+    const currentMap = new Map(current.map(a => [String(a.id), a]));
+    let addedNew = false;
+    for (const r of recovered) {
+      if (!currentMap.has(String(r.id)) && !String(r.id).startsWith('art-synth-')) {
+        currentMap.set(String(r.id), r);
+        addedNew = true;
+        upsertArticleToServer(r).catch(() => {});
+      }
+    }
+    if (addedNew) {
+      const updated = Array.from(currentMap.values());
+      saveLocalArticlesOnly(updated);
+      return updated;
+    }
+  }
+  return getArticles();
+}
+
 let inFlightSync: Promise<NewsArticle[]> | null = null;
 let lastSyncTimestamp = 0;
 
 export async function syncArticlesWithServer(force = false): Promise<NewsArticle[]> {
+  recoverAllOrphanedLocalArticles();
   const now = Date.now();
   if (!force && now - lastSyncTimestamp < 15000) {
     return getArticles();

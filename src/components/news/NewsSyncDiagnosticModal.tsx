@@ -6,7 +6,8 @@ import {
   upsertArticleToServer, 
   getPublishedArticles, 
   getArticlesPendingModeration,
-  normalizeArticleStatus 
+  normalizeArticleStatus,
+  recoverAllOrphanedLocalArticles
 } from '../../services/newsService';
 import { safeFetch } from '../../services/api';
 import { useI18n } from '../../contexts/I18nContext';
@@ -80,6 +81,14 @@ export function NewsSyncDiagnosticModal({
     } finally {
       setIsSyncing(false);
     }
+  };
+
+  const handleScanOrphans = () => {
+    addLog('Scansione di tutte le chiavi in localStorage alla ricerca di articoli orfani o salvati in precedenza...', 'info');
+    const recovered = recoverAllOrphanedLocalArticles();
+    setArticles(recovered);
+    addLog(`Scansione completata. Articoli totali recuperati e accodati per il salvataggio sul DB: ${recovered.length}`, 'success');
+    onArticlesUpdated?.();
   };
 
   const handleForceUploadSingle = async (art: NewsArticle) => {
@@ -224,14 +233,24 @@ export function NewsSyncDiagnosticModal({
             </button>
           </div>
 
-          <button
-            disabled={isSyncing}
-            onClick={handleRunFullSync}
-            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition flex items-center gap-2 border border-emerald-400/40 shadow cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
-            <span>{tText('Force Full DB Sync', 'Forza Sync Totale DB')}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleScanOrphans}
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0a1c3e] text-xs font-extrabold transition flex items-center gap-2 border border-amber-300 shadow cursor-pointer"
+              title="Scansiona il browser e recupera qualsiasi articolo salvato in locale"
+            >
+              <span>🧠 Recupera Orfani</span>
+            </button>
+
+            <button
+              disabled={isSyncing}
+              onClick={handleRunFullSync}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition flex items-center gap-2 border border-emerald-400/40 shadow cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span>{tText('Force Full DB Sync', 'Forza Sync Totale DB')}</span>
+            </button>
+          </div>
         </div>
 
         {/* Content Body */}
