@@ -11375,13 +11375,25 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
           const raw = fs.readFileSync(SERVER_NEWS_FILE, 'utf-8');
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            return parsed;
+            return parsed.filter(a => {
+              if (!a) return false;
+              const id = String(a.id || '');
+              const title = String(a.title || '').toLowerCase();
+              if (id.includes('test') || title.includes('test fallback') || title.includes('test fix')) return false;
+              return true;
+            });
           }
         }
       } catch (e: any) {
         console.error('[SERVER-NEWS] Read error:', e.message);
       }
-      return INITIAL_SERVER_ARTICLES;
+      return INITIAL_SERVER_ARTICLES.filter(a => {
+        if (!a) return false;
+        const id = String(a.id || '');
+        const title = String(a.title || '').toLowerCase();
+        if (id.includes('test') || title.includes('test fallback') || title.includes('test fix')) return false;
+        return true;
+      });
     }
 
     // Helper per risolvere in modo resiliente la traduzione di un articolo per qualsiasi lingua (gestisce mappe a oggetti, array e chiavi numeriche)

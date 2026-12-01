@@ -8,7 +8,7 @@
     <link>https://newworldstate.cloud/?tab=news</link>
     <description>Notizie ufficiali, reportage indipendenti e inchieste etiche di New World State 1.0 in tutte le lingue supportate.</description>
     <language>it-IT</language>
-    <lastBuildDate>Tue, 01 Dec 2026 11:57:14 GMT</lastBuildDate>
+    <lastBuildDate>Tue, 01 Dec 2026 12:22:15 GMT</lastBuildDate>
     <atom:link href="https://newworldstate.cloud/rss.xml" rel="self" type="application/rss+xml" />
     <image>
       <url>https://www.newworldstate.org/documents/branding_logo/fronte.jpg</url>
@@ -47,6 +47,17 @@
           <description><![CDATA[Intro test]]></description>
           <content:encoded><![CDATA[Body test]]></content:encoded>
           <enclosure url="https://images.unsplash.com/photo-1585829365295-ab7cd400c167?auto=format&amp;fit=crop&amp;w=1200&amp;q=85&amp;h=630&amp;crop=faces%2Cedges%2Centropy" length="0" type="image/jpeg" />
+          <category><![CDATA[Politica & Sovranità]]></category>
+        </item>
+        <item>
+          <title><![CDATA[L'Ascesa dei Costi Energetici Globali: Il New World State come Pilastro di Stabilità e Innovazione]]></title>
+          <link>https://newworldstate.cloud/notizie/l-ascesa-dei-costi-energetici-globali-il-new-world-state-come-pilastro-di-stabilita-e-innovazione</link>
+          <guid isPermaLink="true">https://newworldstate.cloud/notizie/l-ascesa-dei-costi-energetici-globali-il-new-world-state-come-pilastro-di-stabilita-e-innovazione</guid>
+          <pubDate>Thu, 26 Nov 2026 08:30:00 GMT</pubDate>
+          <dc:creator><![CDATA[SALVATORE NICOLÒ FILIPPO FERRO INFRANCA]]></dc:creator>
+          <description><![CDATA[Le recenti fluttuazioni del costo del petrolio e dell'energia minacciano la stabilità economica mondiale, ponendo sfide urgenti e complesse.]]></description>
+          <content:encoded><![CDATA[Le recenti fluttuazioni del costo del petrolio e dell'energia minacciano la stabilità economica mondiale.]]></content:encoded>
+          <enclosure url="https://images.unsplash.com/photo-1473341304170-971dccb5ac1e?auto=format&amp;fit=crop&amp;w=1200&amp;q=85&amp;h=630&amp;crop=faces%2Cedges%2Centropy" length="0" type="image/jpeg" />
           <category><![CDATA[Politica & Sovranità]]></category>
         </item>
         <item>
