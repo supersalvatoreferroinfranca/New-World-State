@@ -4462,6 +4462,8 @@ CREATE TABLE citizens (
           await queryDb(`
             CREATE TABLE IF NOT EXISTS nws_news_articles (
               id VARCHAR(255) PRIMARY KEY,
+              slug TEXT,
+              title TEXT,
               data JSONB NOT NULL,
               updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             )
@@ -4526,13 +4528,15 @@ CREATE TABLE citizens (
           if (moderatorNotes !== undefined) {
             article.moderatorNotes = moderatorNotes;
           }
+          article.slug = String(article.slug || article.id).trim() || String(article.id);
+          article.title = String(article.title || 'Articolo New World State').trim() || 'Articolo New World State';
           article.updatedAt = new Date().toISOString();
           await queryDb('DELETE FROM nws_news_deleted WHERE id = $1', [String(article.id)]).catch(() => {});
           await queryDb(`
-            INSERT INTO nws_news_articles (id, data, updated_at)
-            VALUES ($1, $2::jsonb, NOW())
-            ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()
-          `, [String(article.id), JSON.stringify(article)]);
+            INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
+            VALUES ($1, $2, $3, $4::jsonb, NOW())
+            ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug, title = EXCLUDED.title, data = EXCLUDED.data, updated_at = NOW()
+          `, [String(article.id), article.slug, article.title, JSON.stringify(article)]);
           return new Response(JSON.stringify({ success: true, savedToDb: true, article, message: `Articolo aggiornato con azione: ${action}` }), {
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
@@ -5276,6 +5280,8 @@ CREATE TABLE citizens (
           await queryDb(`
             CREATE TABLE IF NOT EXISTS nws_news_articles (
               id VARCHAR(255) PRIMARY KEY,
+              slug TEXT,
+              title TEXT,
               data JSONB NOT NULL,
               updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             )
@@ -5394,6 +5400,8 @@ CREATE TABLE citizens (
           await queryDb(`
             CREATE TABLE IF NOT EXISTS nws_news_articles (
               id VARCHAR(255) PRIMARY KEY,
+              slug TEXT,
+              title TEXT,
               data JSONB NOT NULL,
               updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             )
@@ -5407,26 +5415,30 @@ CREATE TABLE citizens (
 
           const body = await request.json().catch(() => ({}));
           const incoming = body.article || body;
-          if (!incoming || !incoming.id || !incoming.title) {
-            return new Response(JSON.stringify({ success: false, message: 'Dati articolo incompleti (id e title obbligatori).' }), {
+          const cleanId = incoming?.id ? String(incoming.id).trim() : '';
+          const cleanTitle = incoming?.title ? String(incoming.title).trim() : '';
+          if (!incoming || !cleanId || !cleanTitle) {
+            return new Response(JSON.stringify({ success: false, savedToDb: false, message: 'Dati articolo incompleti (id e title obbligatori).' }), {
               status: 400,
               headers: { ...corsHeaders, 'Content-Type': 'application/json' }
             });
           }
 
+          const cleanSlug = String(incoming.slug || cleanId).trim() || cleanId;
           const normalizedArticle = {
             ...incoming,
-            id: String(incoming.id),
-            slug: incoming.slug || String(incoming.id),
+            id: cleanId,
+            slug: cleanSlug,
+            title: cleanTitle,
             updatedAt: incoming.updatedAt || new Date().toISOString()
           };
 
-          await queryDb('DELETE FROM nws_news_deleted WHERE id = $1', [normalizedArticle.id]).catch(() => {});
+          await queryDb('DELETE FROM nws_news_deleted WHERE id = $1', [cleanId]).catch(() => {});
           await queryDb(`
-            INSERT INTO nws_news_articles (id, data, updated_at)
-            VALUES ($1, $2::jsonb, NOW())
-            ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()
-          `, [normalizedArticle.id, JSON.stringify(normalizedArticle)]);
+            INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
+            VALUES ($1, $2, $3, $4::jsonb, NOW())
+            ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug, title = EXCLUDED.title, data = EXCLUDED.data, updated_at = NOW()
+          `, [cleanId, cleanSlug, cleanTitle, JSON.stringify(normalizedArticle)]);
 
           return new Response(JSON.stringify({ success: true, savedToDb: true, article: normalizedArticle }), {
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
@@ -5445,6 +5457,8 @@ CREATE TABLE citizens (
           await queryDb(`
             CREATE TABLE IF NOT EXISTS nws_news_articles (
               id VARCHAR(255) PRIMARY KEY,
+              slug TEXT,
+              title TEXT,
               data JSONB NOT NULL,
               updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             )
@@ -5474,6 +5488,7 @@ CREATE TABLE citizens (
           }
 
           let savedCount = 0;
+          const itemErrors = [];
           for (const a of articles) {
             if (!a || !a.id) continue;
             const id = String(a.id);
@@ -5493,24 +5508,43 @@ CREATE TABLE citizens (
               }
             }
 
+            const cleanSlug = String(chosen.slug || id).trim() || id;
+            const cleanTitle = String(chosen.title || 'Articolo New World State').trim() || 'Articolo New World State';
+            const cleanChosen = { ...chosen, id, slug: cleanSlug, title: cleanTitle };
+
             try {
               await queryDb(`
-                INSERT INTO nws_news_articles (id, data, updated_at)
-                VALUES ($1, $2::jsonb, NOW())
-                ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()
-              `, [id, JSON.stringify(chosen)]);
-              mergedMap.set(id, chosen);
+                INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
+                VALUES ($1, $2, $3, $4::jsonb, NOW())
+                ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug, title = EXCLUDED.title, data = EXCLUDED.data, updated_at = NOW()
+              `, [id, cleanSlug, cleanTitle, JSON.stringify(cleanChosen)]);
+              mergedMap.set(id, cleanChosen);
               savedCount++;
             } catch (itemErr) {
               console.warn('[NEWS-SYNC-ITEM-WARN]', itemErr.message);
+              itemErrors.push(itemErr.message);
             }
+          }
+
+          if (articles.length > 0 && savedCount === 0 && itemErrors.length > 0) {
+            return new Response(JSON.stringify({ success: false, savedToDb: false, count: 0, message: itemErrors[0] }), {
+              status: 500,
+              headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            });
           }
 
           const finalList = Array.from(mergedMap.values()).sort((x, y) =>
             new Date(y.publishedAt || y.createdAt || 0).getTime() - new Date(x.publishedAt || x.createdAt || 0).getTime()
           );
 
-          return new Response(JSON.stringify({ success: true, count: savedCount, articles: finalList, deletedIds }), {
+          return new Response(JSON.stringify({
+            success: true,
+            savedToDb: true,
+            count: savedCount,
+            articles: finalList,
+            deletedIds,
+            warning: itemErrors.length > 0 ? itemErrors[0] : undefined
+          }), {
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
         } catch (err) {

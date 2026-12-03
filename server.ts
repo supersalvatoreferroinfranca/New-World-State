@@ -9263,7 +9263,15 @@ Esegui la ricerca con massima precisione dei fatti e genera l'articolo verificat
           updatedAt: incoming.updatedAt || new Date().toISOString()
         };
 
-        const { savedToDb, articles } = await upsertSingleArticleToDbAndFs(normalizedArticle);
+        const { savedToDb, dbError, articles } = await upsertSingleArticleToDbAndFs(normalizedArticle);
+
+        if (!savedToDb) {
+          return res.status(500).json({
+            success: false,
+            savedToDb: false,
+            message: dbError || 'Errore salvataggio articolo su PostgreSQL.'
+          });
+        }
 
         if (normalizedArticle.status === 'pubblicato') {
           const baseUrl = getCanonicalBaseUrl(req);
@@ -9283,11 +9291,7 @@ Esegui la ricerca con massima precisione dei fatti e genera l'articolo verificat
           runBackgroundAutoTranslationAndIndexing(normalizedArticle, baseUrl).catch(console.error);
         }
 
-        if (dbPool && !savedToDb) {
-          return res.status(500).json({ success: false, savedToDb: false, message: 'Errore salvataggio articolo su PostgreSQL.' });
-        }
-
-        return res.json({ success: true, article: normalizedArticle, savedToDb: dbPool ? savedToDb : true, totalArticles: articles.length });
+        return res.json({ success: true, article: normalizedArticle, savedToDb: true, totalArticles: articles.length });
       } catch (err: any) {
         return res.status(500).json({ success: false, message: 'Errore salvataggio articolo: ' + err.message });
       }
@@ -9397,32 +9401,58 @@ Esegui la ricerca con massima precisione dei fatti e genera l'articolo verificat
         saveServerArticles(finalList);
 
         // Persisti su PostgreSQL nws_news_articles solo gli articoli nuovi/aggiornati (evita timeout su sync grandi)
+        let persistedDbCount = 0;
+        const syncErrors: string[] = [];
         if (dbPool && upsertedItems.length > 0) {
           for (const a of upsertedItems) {
             if (a && a.id) {
               try {
+                const cId = String(a.id);
+                const cSlug = String(a.slug || cId).trim() || cId;
+                const cTitle = String(a.title || 'Articolo New World State').trim() || 'Articolo New World State';
                 await dbPool.query(`
                   INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
                   VALUES ($1, $2, $3, $4::jsonb, NOW())
                   ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug, title = EXCLUDED.title, data = EXCLUDED.data, updated_at = NOW()
-                `, [String(a.id), a.slug || String(a.id), a.title || '', JSON.stringify(a)]);
+                `, [cId, cSlug, cTitle, JSON.stringify({ ...a, slug: cSlug, title: cTitle })]);
+                persistedDbCount++;
               } catch (pgSyncErr: any) {
                 console.warn('[PG-NEWS-SYNC-WARN]', pgSyncErr.message);
+                syncErrors.push(pgSyncErr.message);
               }
+            }
+          }
+          if (upsertedItems.length > 0) {
+            mirrorArticlesToRemoteSync(upsertedItems).catch(() => {});
+          }
+        } else if (upsertedItems.length > 0) {
+          for (const a of upsertedItems) {
+            const mRes = await mirrorSingleArticleToRemoteAsync(a);
+            if (mRes.ok) {
+              persistedDbCount++;
+            } else if (mRes.error) {
+              syncErrors.push(mRes.error);
             }
           }
         }
 
-        if (upsertedItems.length > 0) {
-          await mirrorArticlesToRemoteSync(upsertedItems).catch(() => {});
+        if (upsertedItems.length > 0 && persistedDbCount === 0 && syncErrors.length > 0) {
+          return res.status(500).json({
+            success: false,
+            savedToDb: false,
+            count: 0,
+            message: syncErrors[0]
+          });
         }
 
         return res.json({
           success: true,
+          savedToDb: true,
           count: finalList.length,
           articles: finalList,
           deletedIds: Array.from(deletedIds),
-          persistedCount: upsertedItems.length
+          persistedCount: persistedDbCount,
+          warning: syncErrors.length > 0 ? syncErrors[0] : undefined
         });
       } catch (err: any) {
         return res.status(500).json({ success: false, message: 'Errore sincronizzazione articoli: ' + err.message });
@@ -9527,10 +9557,14 @@ Esegui la ricerca con massima precisione dei fatti e genera l'articolo verificat
           return res.status(404).json({ success: false, message: 'Articolo non trovato.' });
         }
 
-        const { savedToDb } = await upsertSingleArticleToDbAndFs(target);
+        const { savedToDb, dbError } = await upsertSingleArticleToDbAndFs(target);
 
-        if (dbPool && !savedToDb) {
-          return res.status(500).json({ success: false, savedToDb: false, message: 'Errore aggiornamento moderazione su PostgreSQL.' });
+        if (!savedToDb) {
+          return res.status(500).json({
+            success: false,
+            savedToDb: false,
+            message: dbError || 'Errore aggiornamento moderazione su PostgreSQL.'
+          });
         }
 
         if (action === 'approve') {
@@ -9552,7 +9586,7 @@ Esegui la ricerca con massima precisione dei fatti e genera l'articolo verificat
           runBackgroundAutoTranslationAndIndexing(target, baseUrl).catch(console.error);
         }
 
-        return res.json({ success: true, savedToDb: dbPool ? savedToDb : true, article: target, articles: updated });
+        return res.json({ success: true, savedToDb: true, article: target, articles: updated });
       } catch (err: any) {
         return res.status(500).json({ success: false, message: err.message });
       }
@@ -11504,8 +11538,10 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
       );
     }
 
+    let lastRemoteDeletedIds: string[] = [];
+
     async function getDeletedArticleIdsAsync(): Promise<Set<string>> {
-      const deleted = new Set<string>();
+      const deleted = new Set<string>(lastRemoteDeletedIds);
       if (dbPool) {
         try {
           const res = await dbPool.query('SELECT id FROM nws_news_deleted');
@@ -11541,7 +11577,7 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
                 INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
                 VALUES ($1, $2, $3, $4::jsonb, NOW())
                 ON CONFLICT (id) DO NOTHING
-              `, [String(norm.id), norm.slug || String(norm.id), norm.title || '', JSON.stringify(norm)]).catch(() => {});
+              `, [String(norm.id), norm.slug || String(norm.id), norm.title || 'Articolo New World State', JSON.stringify(norm)]).catch(() => {});
             }
           }
 
@@ -11571,7 +11607,7 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
                         INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
                         VALUES ($1, $2, $3, $4::jsonb, NOW())
                         ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug, title = EXCLUDED.title, data = EXCLUDED.data, updated_at = NOW()
-                      `, [id, normRemote.slug, normRemote.title || '', JSON.stringify(normRemote)]).catch(() => {});
+                      `, [id, normRemote.slug, normRemote.title || 'Articolo New World State', JSON.stringify(normRemote)]).catch(() => {});
                     }
                   }
                 }
@@ -11594,12 +11630,67 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
           console.warn('[SERVER-NEWS-ASYNC] DB fetch fallback to file:', e.message);
         }
       }
+
+      // When running without local DATABASE_URL, read live from remote Neon worker so local preview reflects production truth
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4000);
+        const remoteRes = await fetch(`https://newworldstate.cloud/api/news/articles?_t=${Date.now()}`, {
+          signal: controller.signal,
+          headers: { 'Cache-Control': 'no-cache' }
+        });
+        clearTimeout(timer);
+        if (remoteRes.ok) {
+          const remoteJson: any = await remoteRes.json().catch(() => null);
+          if (remoteJson && remoteJson.success && Array.isArray(remoteJson.articles)) {
+            if (Array.isArray(remoteJson.deletedIds)) {
+              lastRemoteDeletedIds = remoteJson.deletedIds.map(String);
+            }
+            const deletedSet = new Set(lastRemoteDeletedIds);
+            const remoteArticles = remoteJson.articles
+              .filter((a: any) => a && a.id && !deletedSet.has(String(a.id)) && !isInternalTestArticleId(String(a.id), a.title))
+              .map((a: any) => ({ ...a, id: String(a.id), status: normalizeServerStatus(a.status) }))
+              .sort((a: any, b: any) =>
+                new Date(b.publishedAt || b.createdAt || 0).getTime() - new Date(a.publishedAt || a.createdAt || 0).getTime()
+              );
+            saveServerArticles(remoteArticles);
+            return remoteArticles;
+          }
+        }
+      } catch {}
+
       return fsArticles;
     }
 
-    async function upsertSingleArticleToDbAndFs(article: any): Promise<{ savedToDb: boolean; articles: any[] }> {
+    async function mirrorSingleArticleToRemoteAsync(article: any): Promise<{ ok: boolean; error?: string }> {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        const r = await fetch('https://newworldstate.cloud/api/news/article', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ article }),
+          signal: controller.signal
+        });
+        clearTimeout(timer);
+        const d: any = await r.json().catch(() => ({}));
+        if (r.ok && d?.success && d?.savedToDb !== false && d?.fallback !== true) {
+          return { ok: true };
+        }
+        return { ok: false, error: d?.message || d?.warning || `DB remoto ha risposto HTTP ${r.status}` };
+      } catch (e: any) {
+        return { ok: false, error: e?.message || 'Errore connessione al DB remoto newworldstate.cloud' };
+      }
+    }
+
+    async function upsertSingleArticleToDbAndFs(article: any): Promise<{ savedToDb: boolean; dbError?: string; articles: any[] }> {
       let savedToDb = false;
+      let dbError: string | undefined;
       const targetId = String(article.id);
+      const targetSlug = String(article.slug || targetId).trim() || targetId;
+      const targetTitle = String(article.title || 'Articolo New World State').trim() || 'Articolo New World State';
+      const normalized = { ...article, id: targetId, slug: targetSlug, title: targetTitle };
+
       if (dbPool) {
         try {
           await dbPool.query('DELETE FROM nws_news_deleted WHERE id = $1', [targetId]);
@@ -11607,20 +11698,30 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
             INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
             VALUES ($1, $2, $3, $4::jsonb, NOW())
             ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug, title = EXCLUDED.title, data = EXCLUDED.data, updated_at = NOW()
-          `, [targetId, article.slug || targetId, article.title || '', JSON.stringify(article)]);
+          `, [targetId, targetSlug, targetTitle, JSON.stringify(normalized)]);
           savedToDb = true;
         } catch (pgErr: any) {
           console.error('[SERVER-NEWS-UPSERT-DB-ERR]', pgErr.message);
+          dbError = pgErr.message;
         }
+      } else {
+        const remoteRes = await mirrorSingleArticleToRemoteAsync(normalized);
+        savedToDb = remoteRes.ok;
+        dbError = remoteRes.error;
       }
+
       const current = getServerArticles();
       const filtered = current.filter(a => a && String(a.id) !== targetId);
-      const updated = [article, ...filtered].sort((a, b) =>
+      const updated = [normalized, ...filtered].sort((a, b) =>
         new Date(b.publishedAt || b.createdAt || 0).getTime() - new Date(a.publishedAt || a.createdAt || 0).getTime()
       );
-      saveServerArticles(updated);
-      await mirrorArticlesToRemoteSync([article]).catch(() => {});
-      return { savedToDb, articles: updated };
+      if (savedToDb) {
+        saveServerArticles(updated);
+      }
+      if (dbPool) {
+        mirrorArticlesToRemoteSync([normalized]).catch(() => {});
+      }
+      return { savedToDb, dbError, articles: updated };
     }
 
     async function deleteServerArticleByIdAsync(idOrSlug: string): Promise<any[]> {
