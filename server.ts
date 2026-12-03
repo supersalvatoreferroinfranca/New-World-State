@@ -249,10 +249,10 @@ async function getLogoAsBase64(): Promise<string> {
 async function runMigrations() {
   if (!dbPool) return;
   try {
-    console.log('[MIGRATION] Checking schema and purging test articles...');
+    console.log('[MIGRATION] Checking schema and purging legacy internal test articles...');
     const client = await dbPool.connect();
     try {
-      await client.query(`DELETE FROM nws_news_articles WHERE id LIKE '%test%' OR data->>'title' ILIKE '%test%' OR data->>'title' ILIKE '%fallback%' OR data->>'title' ILIKE '%fix 500%'`);
+      await client.query(`DELETE FROM nws_news_articles WHERE id LIKE 'art-test-%' OR id LIKE 'art-verify-%' OR id LIKE 'art-synth-%' OR data->>'title' ILIKE 'Test Fallback%' OR data->>'title' ILIKE 'Test Fix%' OR data->>'title' ILIKE 'Articolo di Test Diagnostico%'`);
       // Create citizenCode alfanumerico se assente
       await client.query(`ALTER TABLE citizens ADD COLUMN IF NOT EXISTS "citizenCode" TEXT UNIQUE`);
       // Create rejectionReason se assente
@@ -9283,7 +9283,11 @@ Esegui la ricerca con massima precisione dei fatti e genera l'articolo verificat
           runBackgroundAutoTranslationAndIndexing(normalizedArticle, baseUrl).catch(console.error);
         }
 
-        return res.json({ success: true, article: normalizedArticle, savedToDb, totalArticles: articles.length });
+        if (dbPool && !savedToDb) {
+          return res.status(500).json({ success: false, savedToDb: false, message: 'Errore salvataggio articolo su PostgreSQL.' });
+        }
+
+        return res.json({ success: true, article: normalizedArticle, savedToDb: dbPool ? savedToDb : true, totalArticles: articles.length });
       } catch (err: any) {
         return res.status(500).json({ success: false, message: 'Errore salvataggio articolo: ' + err.message });
       }
@@ -9523,7 +9527,11 @@ Esegui la ricerca con massima precisione dei fatti e genera l'articolo verificat
           return res.status(404).json({ success: false, message: 'Articolo non trovato.' });
         }
 
-        await upsertSingleArticleToDbAndFs(target);
+        const { savedToDb } = await upsertSingleArticleToDbAndFs(target);
+
+        if (dbPool && !savedToDb) {
+          return res.status(500).json({ success: false, savedToDb: false, message: 'Errore aggiornamento moderazione su PostgreSQL.' });
+        }
 
         if (action === 'approve') {
           const baseUrl = getCanonicalBaseUrl(req);
@@ -9544,7 +9552,7 @@ Esegui la ricerca con massima precisione dei fatti e genera l'articolo verificat
           runBackgroundAutoTranslationAndIndexing(target, baseUrl).catch(console.error);
         }
 
-        return res.json({ success: true, article: target, articles: updated });
+        return res.json({ success: true, savedToDb: dbPool ? savedToDb : true, article: target, articles: updated });
       } catch (err: any) {
         return res.status(500).json({ success: false, message: err.message });
       }
@@ -11442,8 +11450,15 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
 
     function isInternalTestArticleId(id: string, title?: string): boolean {
       const s = String(id || '').toLowerCase();
-      const t = String(title || '').toLowerCase();
-      return s.includes('test') || s.includes('synth') || s.includes('verify') || s.startsWith('art-test-') || s.startsWith('art-verify-') || s.startsWith('art-synth-') || t.includes('test fallback') || t.includes('test fix');
+      const t = String(title || '').toLowerCase().trim();
+      return (
+        s.startsWith('art-test-') ||
+        s.startsWith('art-verify-') ||
+        s.startsWith('art-synth-') ||
+        t.startsWith('test fallback') ||
+        t.startsWith('test fix') ||
+        t.startsWith('articolo di test diagnostico')
+      );
     }
 
     async function mirrorArticlesToRemoteSync(articlesToSync: any[]): Promise<void> {
@@ -11515,18 +11530,17 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
             }
           }
 
-          // Merge any baseline FS articles and upsert into PostgreSQL
+          // Merge any baseline FS articles not yet present in PostgreSQL (never overwrite newer DB records!)
           let seededMissing = false;
           for (const fa of fsArticles) {
-            if (fa && fa.id && !deletedSet.has(String(fa.id)) && !isInternalTestArticleId(String(fa.id), fa.title)) {
+            if (fa && fa.id && !deletedSet.has(String(fa.id)) && !isInternalTestArticleId(String(fa.id), fa.title) && !mergedMap.has(String(fa.id))) {
               const norm = { ...fa, status: normalizeServerStatus(fa.status) };
-              const existingDbArt = mergedMap.get(String(fa.id));
               mergedMap.set(String(fa.id), norm);
               seededMissing = true;
               dbPool.query(`
                 INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
                 VALUES ($1, $2, $3, $4::jsonb, NOW())
-                ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug, title = EXCLUDED.title, data = EXCLUDED.data, updated_at = NOW()
+                ON CONFLICT (id) DO NOTHING
               `, [String(norm.id), norm.slug || String(norm.id), norm.title || '', JSON.stringify(norm)]).catch(() => {});
             }
           }
@@ -11621,7 +11635,7 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
             await dbPool.query('INSERT INTO nws_news_deleted (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [String(m.id)]);
           }
           await dbPool.query('INSERT INTO nws_news_deleted (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [target]);
-          await dbPool.query('DELETE FROM nws_news_articles WHERE id = $1 OR slug = $1 OR id LIKE \'%test%\' OR data->>\'title\' ILIKE \'%test%\'', [target]);
+          await dbPool.query("DELETE FROM nws_news_articles WHERE id = $1 OR slug = $1 OR data->>'slug' = $1", [target]);
         } catch (dbErr: any) {
           console.warn('[SERVER-NEWS-DELETE-PG-WARN]', dbErr.message);
         }

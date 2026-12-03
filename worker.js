@@ -4532,14 +4532,14 @@ CREATE TABLE citizens (
             INSERT INTO nws_news_articles (id, data, updated_at)
             VALUES ($1, $2::jsonb, NOW())
             ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()
-          `, [String(article.id), JSON.stringify(article)]).catch(() => {});
-          return new Response(JSON.stringify({ success: true, savedToDb: true, fallback: true, article, message: `Articolo aggiornato con azione: ${action}` }), {
+          `, [String(article.id), JSON.stringify(article)]);
+          return new Response(JSON.stringify({ success: true, savedToDb: true, article, message: `Articolo aggiornato con azione: ${action}` }), {
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
         } catch (err) {
           console.error('[NEWS-MODERATE-ERR]', err.message);
-          return new Response(JSON.stringify({ success: true, savedToDb: false, fallback: true, message: err.message }), {
-            status: 200,
+          return new Response(JSON.stringify({ success: false, savedToDb: false, message: err.message }), {
+            status: 500,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
         }
@@ -5295,7 +5295,22 @@ CREATE TABLE citizens (
           const deletedSet = new Set(deletedIds);
           const articles = (rows || [])
             .map(r => (typeof r.data === 'string' ? JSON.parse(r.data) : r.data))
-            .filter(a => a && a.id && !deletedSet.has(String(a.id)));
+            .filter(a => {
+              if (!a || !a.id || deletedSet.has(String(a.id))) return false;
+              const idLower = String(a.id).toLowerCase();
+              const titleLower = String(a.title || '').toLowerCase().trim();
+              if (
+                idLower.startsWith('art-test-') ||
+                idLower.startsWith('art-verify-') ||
+                idLower.startsWith('art-synth-') ||
+                titleLower.startsWith('test fallback') ||
+                titleLower.startsWith('test fix') ||
+                titleLower.startsWith('articolo di test diagnostico')
+              ) {
+                return false;
+              }
+              return true;
+            });
 
           return new Response(JSON.stringify({ success: true, articles, deletedIds }), {
             headers: {
@@ -5411,15 +5426,15 @@ CREATE TABLE citizens (
             INSERT INTO nws_news_articles (id, data, updated_at)
             VALUES ($1, $2::jsonb, NOW())
             ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()
-          `, [normalizedArticle.id, JSON.stringify(normalizedArticle)]).catch(() => {});
+          `, [normalizedArticle.id, JSON.stringify(normalizedArticle)]);
 
-          return new Response(JSON.stringify({ success: true, savedToDb: true, fallback: true, article: normalizedArticle }), {
+          return new Response(JSON.stringify({ success: true, savedToDb: true, article: normalizedArticle }), {
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
         } catch (err) {
           console.error('[NEWS-ARTICLE-ERR]', err.message);
-          return new Response(JSON.stringify({ success: true, savedToDb: false, fallback: true, article: incoming }), {
-            status: 200,
+          return new Response(JSON.stringify({ success: false, savedToDb: false, message: err.message }), {
+            status: 500,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
         }

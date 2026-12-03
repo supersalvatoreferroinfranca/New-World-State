@@ -968,9 +968,16 @@ function removeArticleFromBackup(id: string): void {
 
 // Articles Management
 function isTestArticle(id?: string, title?: string): boolean {
-  const s = String(id || '').toLowerCase();
-  const t = String(title || '').toLowerCase();
-  return s.includes('test') || s.includes('synth') || s.includes('verify') || s.startsWith('art-test-') || s.startsWith('art-verify-') || s.startsWith('art-synth-') || t.includes('test fallback') || t.includes('test fix');
+  const s = String(id || '').toLowerCase().trim();
+  const t = String(title || '').toLowerCase().trim();
+  return (
+    s.startsWith('art-test-') ||
+    s.startsWith('art-verify-') ||
+    s.startsWith('art-synth-') ||
+    t.startsWith('test fallback') ||
+    t.startsWith('test fix') ||
+    t.includes('articolo di test diagnostico')
+  );
 }
 
 export function getArticles(): NewsArticle[] {
@@ -1037,7 +1044,7 @@ function addKnownServerArticleId(id: string): void {
   setKnownServerArticleIds(Array.from(set));
 }
 
-function getDeletedArticleIds(): Set<string> {
+export function getDeletedArticleIds(): Set<string> {
   try {
     const raw = localStorage.getItem(DELETED_ARTICLE_IDS_KEY);
     if (raw) {
@@ -1056,7 +1063,7 @@ function addDeletedArticleId(id: string): void {
   } catch {}
 }
 
-function removeDeletedArticleId(id: string): void {
+export function removeDeletedArticleId(id: string): void {
   try {
     const set = getDeletedArticleIds();
     if (set.delete(String(id))) {
@@ -1079,6 +1086,23 @@ export function saveLocalArticlesOnly(articles: NewsArticle[]): NewsArticle[] {
     console.error('[NEWS-SERVICE] Error saving local articles:', e);
   }
   return normalized;
+}
+
+export function upsertLocalArticleOnly(article: NewsArticle): NewsArticle[] {
+  removeDeletedArticleId(article.id);
+  const current = getArticles();
+  const normalized: NewsArticle = {
+    ...article,
+    id: String(article.id),
+    slug: article.slug || generateSlug(article.title) || String(article.id),
+    status: normalizeArticleStatus(article.status),
+    updatedAt: article.updatedAt || new Date().toISOString()
+  };
+  const idx = current.findIndex(a => a && String(a.id) === String(normalized.id));
+  const updated = idx >= 0
+    ? current.map((a, i) => (i === idx ? normalized : a))
+    : [normalized, ...current];
+  return saveLocalArticlesOnly(updated);
 }
 
 export function saveArticles(articles: NewsArticle[]): void {
@@ -1109,6 +1133,7 @@ export async function upsertArticleToServer(article: NewsArticle): Promise<{ suc
     updatedAt: article.updatedAt || new Date().toISOString()
   };
 
+  let primaryErrorMsg = '';
   try {
     const res = await safeFetch('/api/news/article', {
       method: 'POST',
@@ -1116,12 +1141,19 @@ export async function upsertArticleToServer(article: NewsArticle): Promise<{ suc
       body: JSON.stringify({ article: cleanArticle })
     });
     const data = await res.json().catch(() => ({}));
-    if (res.ok && isRealApiResponse(data) && (data.savedToDb === true || data.fallback === true || (data.article && String(data.article.id) === String(cleanArticle.id)))) {
+    const explicitDbOk = data?.savedToDb === true || (data?.savedToDb === undefined && data?.fallback !== true && data?.article && String(data.article.id) === String(cleanArticle.id));
+    if (res.ok && isRealApiResponse(data) && data?.savedToDb !== false && data?.fallback !== true && explicitDbOk) {
+      const confirmedArt: NewsArticle = {
+        ...(data.article || cleanArticle),
+        status: normalizeArticleStatus((data.article || cleanArticle).status)
+      };
       addKnownServerArticleId(cleanArticle.id);
-      return { success: true, article: data.article || cleanArticle };
+      upsertLocalArticleOnly(confirmedArt);
+      return { success: true, article: confirmedArt };
     }
-  } catch {
-    // Fallback to /api/news/sync below
+    primaryErrorMsg = data?.message || data?.warning || `HTTP ${res.status}`;
+  } catch (err: any) {
+    primaryErrorMsg = err?.message || 'Errore /api/news/article';
   }
 
   try {
@@ -1134,19 +1166,24 @@ export async function upsertArticleToServer(article: NewsArticle): Promise<{ suc
     const confirmedInArray = Array.isArray(syncData.articles) && syncData.articles.some((a: any) => String(a?.id) === String(cleanArticle.id));
     const confirmedCount = Number(syncData.count) > 0 && !syncData.warning;
 
-    if (syncRes.ok && isRealApiResponse(syncData) && (confirmedInArray || confirmedCount)) {
+    if (syncRes.ok && isRealApiResponse(syncData) && syncData?.savedToDb !== false && syncData?.fallback !== true && (confirmedInArray || confirmedCount)) {
       addKnownServerArticleId(cleanArticle.id);
       const returnedArt = Array.isArray(syncData.articles)
         ? syncData.articles.find((a: any) => String(a?.id) === String(cleanArticle.id))
         : undefined;
-      return { success: true, article: returnedArt || cleanArticle };
+      const confirmedArt: NewsArticle = {
+        ...(returnedArt || cleanArticle),
+        status: normalizeArticleStatus((returnedArt || cleanArticle).status)
+      };
+      upsertLocalArticleOnly(confirmedArt);
+      return { success: true, article: confirmedArt };
     }
     return {
       success: false,
-      message: syncData.warning || syncData.message || `Salvataggio non confermato dal database (HTTP ${syncRes.status})`
+      message: syncData.warning || syncData.message || primaryErrorMsg || `Salvataggio non confermato dal database (HTTP ${syncRes.status})`
     };
   } catch (err: any) {
-    return { success: false, message: err?.message || 'Errore di rete durante il salvataggio sul server.' };
+    return { success: false, message: err?.message || primaryErrorMsg || 'Errore di rete durante il salvataggio sul server.' };
   }
 }
 
@@ -1192,33 +1229,285 @@ export async function fetchSingleArticleFromServer(slugOrId: string): Promise<Ne
   }
 }
 
-export function recoverAllOrphanedLocalArticles(): NewsArticle[] {
-  const recovered: NewsArticle[] = [];
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (!key) continue;
+export interface LocalArticleScanEntry {
+  article: NewsArticle;
+  sourceKey: string;
+  isLocallyDeleted: boolean;
+}
+
+export interface RemoteArticlesSnapshot {
+  ok: boolean;
+  status: number;
+  endpoint: string;
+  articles: NewsArticle[];
+  deletedIds: string[];
+  error?: string;
+  fetchedAt: string;
+}
+
+export interface VerifiedSyncResult {
+  success: boolean;
+  verifiedRemote: boolean;
+  article: NewsArticle;
+  remoteArticle?: NewsArticle;
+  message: string;
+}
+
+function extractArticleCandidatesFromParsed(parsed: any): any[] {
+  const candidates: any[] = [];
+  if (!parsed) return candidates;
+  if (Array.isArray(parsed)) {
+    return parsed;
+  }
+  if (typeof parsed === 'object') {
+    candidates.push(parsed);
+    if (parsed.article && typeof parsed.article === 'object') candidates.push(parsed.article);
+    if (Array.isArray(parsed.articles)) candidates.push(...parsed.articles);
+    if (parsed.data) {
+      if (Array.isArray(parsed.data)) candidates.push(...parsed.data);
+      else if (typeof parsed.data === 'object') candidates.push(parsed.data);
+    }
+  }
+  return candidates;
+}
+
+export function scanAllLocalArticlesForComparison(): LocalArticleScanEntry[] {
+  const deletedIds = getDeletedArticleIds();
+  const entryMap = new Map<string, LocalArticleScanEntry>();
+
+  const scanStorage = (storage: Storage | undefined, prefix: string, priorityKeys: string[]) => {
+    if (!storage) return;
+    const keys: string[] = [];
+    for (const pk of priorityKeys) {
+      if (storage.getItem(pk) !== null) keys.push(pk);
+    }
+    try {
+      for (let i = 0; i < storage.length; i++) {
+        const k = storage.key(i);
+        if (k && !priorityKeys.includes(k)) keys.push(k);
+      }
+    } catch {}
+
+    for (const key of keys) {
       try {
-        const raw = localStorage.getItem(key);
+        const raw = storage.getItem(key);
         if (!raw || (!raw.includes('title') && !raw.includes('content') && !raw.includes('intro'))) continue;
         const parsed = JSON.parse(raw);
-        const candidates: any[] = Array.isArray(parsed) ? parsed : [parsed];
+        const candidates = extractArticleCandidatesFromParsed(parsed);
         for (const c of candidates) {
-          if (c && c.id && c.title && (c.content || c.intro)) {
+          if (c && typeof c === 'object' && c.id && c.title && (c.content !== undefined || c.intro !== undefined)) {
+            const id = String(c.id);
+            if (isTestArticle(id, c.title)) continue;
             const art: NewsArticle = {
               ...c,
-              id: String(c.id),
+              id,
+              slug: c.slug || generateSlug(c.title) || id,
               status: normalizeArticleStatus(c.status),
-              updatedAt: c.updatedAt || c.createdAt || new Date().toISOString()
+              updatedAt: c.updatedAt || c.publishedAt || c.createdAt || new Date().toISOString()
             };
-            if (!recovered.some(r => String(r.id) === String(art.id))) {
-              recovered.push(art);
+            const existing = entryMap.get(id);
+            if (!existing) {
+              entryMap.set(id, {
+                article: art,
+                sourceKey: `${prefix}${key}`,
+                isLocallyDeleted: deletedIds.has(id)
+              });
+            } else {
+              const existingTime = new Date(existing.article.updatedAt || existing.article.createdAt || 0).getTime();
+              const nextTime = new Date(art.updatedAt || art.createdAt || 0).getTime();
+              if (nextTime > existingTime) {
+                entryMap.set(id, {
+                  article: art,
+                  sourceKey: `${prefix}${key}`,
+                  isLocallyDeleted: deletedIds.has(id)
+                });
+              }
             }
           }
         }
       } catch {}
     }
+  };
+
+  try {
+    scanStorage(window.localStorage, '', [ARTICLES_STORAGE_KEY, ARTICLES_BACKUP_KEY]);
   } catch {}
+  try {
+    scanStorage(window.sessionStorage, 'session:', []);
+  } catch {}
+
+  if (entryMap.size === 0) {
+    for (const a of getArticles()) {
+      if (a && a.id && !isTestArticle(String(a.id), a.title)) {
+        const id = String(a.id);
+        entryMap.set(id, {
+          article: { ...a, status: normalizeArticleStatus(a.status) },
+          sourceKey: 'seed/memory',
+          isLocallyDeleted: deletedIds.has(id)
+        });
+      }
+    }
+  }
+
+  return Array.from(entryMap.values()).sort(
+    (a, b) =>
+      new Date(b.article.updatedAt || b.article.publishedAt || b.article.createdAt || 0).getTime() -
+      new Date(a.article.updatedAt || a.article.publishedAt || a.article.createdAt || 0).getTime()
+  );
+}
+
+export async function fetchRawRemoteArticlesSnapshot(): Promise<RemoteArticlesSnapshot> {
+  const fetchedAt = new Date().toISOString();
+  const path = `/api/news/articles?_t=${Date.now()}`;
+  try {
+    const res = await safeFetch(path, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: {
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache'
+      }
+    });
+    const endpoint = res.url || path;
+    const data = await res.json().catch(() => ({}));
+
+    if (!res.ok || !isRealApiResponse(data) || !Array.isArray(data.articles)) {
+      return {
+        ok: false,
+        status: res.status,
+        endpoint,
+        articles: [],
+        deletedIds: Array.isArray(data?.deletedIds) ? data.deletedIds.map(String) : [],
+        error: data?.message || data?.warning || `Risposta non valida dal server (HTTP ${res.status})`,
+        fetchedAt
+      };
+    }
+
+    const remoteArticles: NewsArticle[] = data.articles
+      .filter((a: any) => a && a.id && !isTestArticle(String(a.id), a.title))
+      .map((a: any) => ({
+        ...a,
+        id: String(a.id),
+        status: normalizeArticleStatus(a.status)
+      }));
+
+    return {
+      ok: true,
+      status: res.status,
+      endpoint,
+      articles: remoteArticles,
+      deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds.map(String) : [],
+      fetchedAt
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 0,
+      endpoint: path,
+      articles: [],
+      deletedIds: [],
+      error: err?.message || 'Impossibile contattare il database remoto.',
+      fetchedAt
+    };
+  }
+}
+
+export async function forceSyncArticleAndVerifyRemote(
+  article: NewsArticle,
+  targetStatus?: ArticleStatus
+): Promise<VerifiedSyncResult> {
+  removeDeletedArticleId(article.id);
+  const nextStatus = targetStatus ? normalizeArticleStatus(targetStatus) : normalizeArticleStatus(article.status);
+  const nextArticle: NewsArticle = {
+    ...article,
+    id: String(article.id),
+    slug: article.slug || generateSlug(article.title) || String(article.id),
+    status: nextStatus,
+    publishedAt: nextStatus === 'pubblicato' ? (article.publishedAt || new Date().toISOString()) : article.publishedAt,
+    updatedAt: new Date().toISOString()
+  };
+
+  // Persist immediately in primary & backup localStorage
+  upsertLocalArticleOnly(nextArticle);
+
+  const upRes = await upsertArticleToServer(nextArticle);
+  if (!upRes.success) {
+    return {
+      success: false,
+      verifiedRemote: false,
+      article: nextArticle,
+      message: upRes.message || 'Salvataggio sul database remoto fallito.'
+    };
+  }
+
+  // Verify live presence in Remote DB (uncached GET)
+  const snapshot = await fetchRawRemoteArticlesSnapshot();
+  let remoteFound = snapshot.ok
+    ? snapshot.articles.find(a => String(a.id) === String(nextArticle.id))
+    : undefined;
+
+  if (!remoteFound) {
+    try {
+      const singleRes = await safeFetch(`/api/news/articles/${encodeURIComponent(nextArticle.id)}?_t=${Date.now()}`, {
+        method: 'GET',
+        cache: 'no-store'
+      });
+      if (singleRes.ok) {
+        const singleData = await singleRes.json().catch(() => ({}));
+        if (isRealApiResponse(singleData) && singleData.article && String(singleData.article.id) === String(nextArticle.id)) {
+          remoteFound = {
+            ...singleData.article,
+            id: String(singleData.article.id),
+            status: normalizeArticleStatus(singleData.article.status)
+          };
+        }
+      }
+    } catch {}
+  }
+
+  if (!remoteFound) {
+    const isBlockedByRemoteTombstone = snapshot.deletedIds.includes(String(nextArticle.id));
+    return {
+      success: false,
+      verifiedRemote: false,
+      article: upRes.article || nextArticle,
+      message: isBlockedByRemoteTombstone
+        ? 'L\'ID risulta ancora bloccato nei tombstone remoti del server.'
+        : 'Scrittura accettata ma articolo non ancora confermato nella lettura pubblica /api/news/articles.'
+    };
+  }
+
+  if (targetStatus === 'pubblicato' && normalizeArticleStatus(remoteFound.status) !== 'pubblicato') {
+    return {
+      success: false,
+      verifiedRemote: false,
+      article: remoteFound,
+      remoteArticle: remoteFound,
+      message: `L'articolo è presente sul server ma con stato "${remoteFound.status}" invece di "pubblicato".`
+    };
+  }
+
+  upsertLocalArticleOnly(remoteFound);
+  addKnownServerArticleId(remoteFound.id);
+
+  return {
+    success: true,
+    verifiedRemote: true,
+    article: remoteFound,
+    remoteArticle: remoteFound,
+    message: nextStatus === 'pubblicato'
+      ? 'Articolo pubblicato e verificato sul database remoto.'
+      : 'Articolo salvato e verificato sul database remoto.'
+  };
+}
+
+export function recoverAllOrphanedLocalArticles(): NewsArticle[] {
+  const recovered: NewsArticle[] = [];
+  for (const entry of scanAllLocalArticlesForComparison()) {
+    if (!entry.isLocallyDeleted && !isTestArticle(entry.article.id, entry.article.title)) {
+      recovered.push(entry.article);
+    }
+  }
 
   if (recovered.length > 0) {
     const current = getArticles();
