@@ -140,9 +140,13 @@ export function NewsSyncDiagnosticModal({
     }
 
     const remoteMap = new Map<string, NewsArticle>();
+    const remoteBySlug = new Map<string, NewsArticle>();
     if (remoteSnapshot?.ok) {
       for (const art of remoteSnapshot.articles) {
         remoteMap.set(String(art.id), art);
+        if (art.slug) {
+          remoteBySlug.set(String(art.slug).trim().toLowerCase(), art);
+        }
       }
     }
     const remoteDeletedSet = new Set<string>(remoteSnapshot?.deletedIds || []);
@@ -168,9 +172,13 @@ export function NewsSyncDiagnosticModal({
             : 'ID segnato come eliminato in locale';
       } else if (localEntry && !remoteArticle) {
         compareState = 'SOLO_LOCALE';
-        mismatchReason = isRemoteDeleted
-          ? 'Assente online (bloccato da tombstone server)'
-          : 'Presente solo nel browser, mai salvato sul DB remoto';
+        const slugKey = String(localEntry.article.slug || '').trim().toLowerCase();
+        const slugOwner = slugKey ? remoteBySlug.get(slugKey) : undefined;
+        mismatchReason = slugOwner && String(slugOwner.id) !== id
+          ? `Slug già occupato online da ID "${slugOwner.id}" (verrà sostituito pubblicando questo articolo)`
+          : isRemoteDeleted
+            ? 'Assente online (bloccato da tombstone server)'
+            : 'Presente solo nel browser, mai salvato sul DB remoto';
       } else if (!localEntry && remoteArticle) {
         compareState = 'SOLO_REMOTO';
         mismatchReason = 'Presente sul DB remoto ma assente dalla cache browser';

@@ -1143,6 +1143,15 @@ export async function upsertArticleToServer(article: NewsArticle): Promise<{ suc
     const data = await res.json().catch(() => ({}));
     const explicitDbOk = data?.savedToDb === true || (data?.savedToDb === undefined && data?.fallback !== true && data?.article && String(data.article.id) === String(cleanArticle.id));
     if (res.ok && isRealApiResponse(data) && data?.savedToDb !== false && data?.fallback !== true && explicitDbOk) {
+      if (Array.isArray(data?.replacedDuplicateIds) && data.replacedDuplicateIds.length > 0) {
+        const dupSet = new Set<string>(data.replacedDuplicateIds.map((x: any) => String(x)));
+        dupSet.forEach(dupId => {
+          addDeletedArticleId(dupId);
+          removeArticleFromBackup(dupId);
+        });
+        const remaining = getArticles().filter(a => a && !dupSet.has(String(a.id)));
+        saveLocalArticlesOnly(remaining);
+      }
       const confirmedArt: NewsArticle = {
         ...(data.article || cleanArticle),
         status: normalizeArticleStatus((data.article || cleanArticle).status)

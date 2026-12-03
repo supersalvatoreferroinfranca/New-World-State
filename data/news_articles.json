@@ -1,5 +1,164 @@
 [
   {
+    "id": "art-1796297247085-237",
+    "slug": "oceani-liberi-il-nuovo-progetto-globale-del-new-world-state-per-la-raccolta-delle-plastiche",
+    "tags": [
+      "#SaluteDegliOceani",
+      "#NewWorldState",
+      "#AmbienteSostenibile",
+      "#DemocraziaDiretta"
+    ],
+    "intro": "Il New World State lancia una straordinaria iniziativa per la salvaguardia dei mari e la rimozione dei rifiuti plastici. Un impegno concreto basato sulla democrazia diretta e sulla protezione dell'ambiente.",
+    "title": "Oceani Liberi: Il Nuovo Progetto Globale del New World State per la Raccolta delle Plastiche",
+    "images": [
+      {
+        "url": "https://images.pexels.com/photos/7701934/pexels-photo-7701934.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "type": "image",
+        "source": "url",
+        "caption": "L'emergenza sommersa: relitti di plastica e impatto ambientale sulle rotte oceaniche"
+      },
+      {
+        "url": "https://images.pexels.com/photos/30953352/pexels-photo-30953352.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "type": "image",
+        "source": "url",
+        "caption": "Litorali feriti: la marea di plastica che soffoca le coste e minaccia i borghi marinari"
+      }
+    ],
+    "status": "pubblicato",
+    "videos": [
+      {
+        "url": "https://www.youtube.com/watch?v=5G9KRQNpO_Q",
+        "type": "video",
+        "source": "url",
+        "caption": "Barletta capofila nella tutela marina: al via la campagna di raccolta delle plastiche"
+      }
+    ],
+    "content": "<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Un Impegno Concreto per i Nostri Mari</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">La salvaguardia del patrimonio marittimo rappresenta una priorità assoluta per il <strong>New World State</strong>. In risposta alla crescente minaccia dell'inquinamento da plastica, le nostre istituzioni sovrane hanno varato un piano d'azione globale e innovativo. Questo progetto unisce la tecnologia avanzata alla partecipazione attiva di ogni singolo cittadino, dimostrando che il futuro del nostro pianeta dipende dalle scelte che compiamo oggi.</p>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Come Funziona il Progetto di Raccolta</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">Il piano prevede l'impiego di flotte autonome e sistemi di monitoraggio intelligenti dislocati nei punti più critici degli oceani. Attraverso una rete di sensori digitali e la supervisione della nostra comunità globale, le operazioni di bonifica saranno coordinate in tempo reale.</p>\n\n<ul class=\"list-disc list-outside space-y-2.5 my-6 text-slate-700 pl-7 font-sans\">\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Rimozione attiva:</strong> Installazione di barriere ecologiche nei fiumi e nelle foci.</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Riciclo avanzato:</strong> Trasformazione dei rifiuti raccolti in materiali utili per le infrastrutture.</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Tracciabilità totale:</strong> Monitoraggio pubblico di ogni fase del processo tramite la nostra piattaforma digitale.</li>\n</ul>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Democrazia Partecipativa e Futuro Sostenibile</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">Questo grande traguardo ambientale è stato reso possibile grazie alla volontà popolare espressa attraverso i nostri canali di democrazia diretta. Il <strong>New World State</strong> conferma così la sua missione: proteggere i beni comuni globali e garantire uno stato di diritto che rispetti la natura e le future generazioni. Invitiamo tutti i cittadini a partecipare attivamente ai prossimi tavoli di consultazione pubblica per potenziare ulteriormente le nostre politiche ecologiche.</p>",
+    "sources": [],
+    "authorId": 25,
+    "createdAt": "2026-12-03T11:27:27.085Z",
+    "updatedAt": "2026-12-03T12:09:58.749Z",
+    "authorName": "SALVATORE NICOLÒ FILIPPO  FERRO INFRANCA",
+    "authorRole": "Custode Digitale",
+    "categoryId": "cat-politica",
+    "isFeatured": false,
+    "viewsCount": 4,
+    "publishedAt": "2026-12-03T11:28:30.216Z",
+    "translations": {
+      "ar": {
+        "tags": [
+          "#صحة_المحيطات",
+          "#NewWorldState",
+          "#بيئة_مستدامة",
+          "#ديمقراطية_مباشرة"
+        ],
+        "intro": "تطلق New World State مبادرة استثنائية لحماية البحار وإزالة النفايات البلاستيكية. التزام ملموس قائم على الديمقراطية المباشرة وحماية البيئة.",
+        "title": "بحار حرة: المشروع العالمي الجديد لـ New World State لجمع النفايات البلاستيكية",
+        "content": "<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">التزام ملموس تجاه بحارنا</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">تمثل حماية التراث البحري أولوية قصوى لـ <strong>New World State</strong>. استجابة للتهديد المتزايد للتلوث البلاستيكي، أطلقت مؤسساتنا السيادية خطة عمل عالمية ومبتكرة. يجمع هذا المشروع بين التكنولوجيا المتقدمة والمشاركة النشطة لكل مواطن على حدة، مما يثبت أن مستقبل كوكبنا يعتمد على الخيارات التي نتخذها اليوم.</p>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">كيف يعمل مشروع جمع النفايات</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">تتضمن الخطة نشر أساطيل ذاتية الحكم وأنظمة مراقبة ذكية توضع في النقاط الأكثر حرجة في المحيطات. من خلال شبكة من أجهزة الاستشعار الرقمية وتحت إشراف مجتمعنا العالمي، سيتم تنسيق عمليات التنظيف في الوقت الفعلي.</p>\n\n<ul class=\"list-disc list-outside space-y-2.5 my-6 text-slate-700 pl-7 font-sans\">\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>الإزالة النشطة:</strong> تركيب حواجز إيكولوجية في الأنهار والمصبات.</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>عادة التدوير المتقدمة:</strong> تحويل النفايات المجمعة إلى مواد مفيدة للبنية التحتية.</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>التتبع الكامل:</strong> الرصد العام لكل مرحلة من مراحل العملية عبر منصتنا الرقمية.</li>\n</ul>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">الديمقراطية التشاركية والمستقبل المستدام</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">لقد أصبح هذا الإنجاز البيئي العظيم ممكنا بفضل الإرادة الشعبية المعبر عنها من خلال قنوات الديمقراطية المباشرة لدينا. وبذلك تؤكد <strong>New World State</strong> مهمتها: حماية الأصول العامة العالمية وضمان سيادة القانون التي تحترم الطبيعة والأجيال القادمة. ندعو جميع المواطنين للمشاركة بنشاط في طاولات التشاور العام القادمة لمزيد من تعزيز سياساتنا البيئية.</p>"
+      },
+      "bn": {
+        "tags": [
+          "#মহাসাগরেরস্বাস্থ্য",
+          "#NewWorldState",
+          "#টেকসইপরিবেশ",
+          "#প্রত্যক্ষগণতন্ত্র"
+        ],
+        "intro": "নিউ ওয়ার্ল্ড স্টেট সমুদ্র সংরক্ষণ এবং প্লাস্টিক বর্জ্য অপসারণের জন্য একটি অসাধারণ উদ্যোগের সূচনা করেছে। প্রত্যক্ষ গণতন্ত্র এবং পরিবেশ সুরক্ষার ওপর ভিত্তি করে একটি দৃঢ় অঙ্গীকার।",
+        "title": "মুক্ত মহাসাগর: প্লাস্টিক সংগ্রহের জন্য নিউ ওয়ার্ল্ড স্টেট-এর নতুন বৈশ্বিক প্রকল্প",
+        "content": "<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">আমাদের সমুদ্রের প্রতি একটি দৃঢ় অঙ্গীকার</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">সামুদ্রিক ঐতিহ্য রক্ষা করা <strong>New World State</strong>-এর জন্য একটি পরম অগ্রাধিকার। প্লাস্টিক দূষণের ক্রমবর্ধমান হুমকির প্রতিক্রিয়ায়, আমাদের সার্বভৌম প্রতিষ্ঠানগুলো একটি বৈশ্বিক ও উদ্ভাবনী কর্মপরিকল্পনা গ্রহণ করেছে। এই প্রকল্পটি উন্নত প্রযুক্তির সাথে প্রতিটি নাগরিকের সক্রিয় অংশগ্রহণকে যুক্ত করে, যা প্রমাণ করে যে আমাদের গ্রহের ভবিষ্যৎ নির্ভর করে আজ আমরা যে সিদ্ধান্তগুলো নিই তার ওপর।</p>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">সংগ্রহ প্রকল্পটি কীভাবে কাজ করে</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">এই পরিকল্পনাটিতে মহাসাগরগুলোর সবচেয়ে সংকটপূর্ণ স্থানগুলোতে মোতায়েন করা স্বায়ত্তশাসিত বহর এবং বুদ্ধিমান পর্যবেক্ষণ ব্যবস্থার ব্যবহার অন্তর্ভুক্ত রয়েছে। ডিজিটাল সেন্সরের নেটওয়ার্ক এবং আমাদের বিশ্ব সম্প্রদায়ের তত্ত্বাবধানে, পরিচ্ছন্নতা কার্যক্রমগুলো বাস্তব সময়ে সমন্বয় করা হবে।</p>\n\n<ul class=\"list-disc list-outside space-y-2.5 my-6 text-slate-700 pl-7 font-sans\">\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>সক্রিয় অপসারণ:</strong> নদী এবং মোহনায় পরিবেশগত বাধা স্থাপন।</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>উন্নত পুনর্ব্যবহার:</strong> সংগৃহীত বর্জ্যকে অবকাঠামোর জন্য দরকারী উপকরণে রূপান্তর।</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>সম্পূর্ণ ট্র্যাসিবিলিটি:</strong> আমাদের ডিজিটাল প্ল্যাটফর্মের মাধ্যমে প্রক্রিয়ার প্রতিটি ধাপের জনবহুল পর্যবেক্ষণ।</li>\n</ul>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">অংশগ্রহণমূলক গণতন্ত্র এবং একটি টেকসই ভবিষ্যৎ</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">আমাদের প্রত্যক্ষ গণতন্ত্রের চ্যানেলগুলোর মাধ্যমে প্রকাশিত জনমতের ফলেই এই মহান পরিবেশগত মাইলফলক অর্জন সম্ভব হয়েছে। <strong>New World State</strong> এভাবে তার মিশন নিশ্চিত করে: বৈশ্বিক সাধারণ সম্পদ রক্ষা করা এবং আইনের এমন শাসন নিশ্চিত করা যা প্রকৃতি এবং ভবিষ্যৎ প্রজন্মকে সম্মান করে। আমাদের পরিবেশগত নীতিগুলোকে আরও উন্নত করার জন্য আমরা সমস্ত নাগরিককে আসন্ন জনপরামর্শ বৈঠকে সক্রিয়ভাবে অংশ নেওয়ার আহ্বান জানাচ্ছি।</p>"
+      },
+      "en": {
+        "tags": [
+          "#OceanHealth",
+          "#NewWorldState",
+          "#SustainableEnvironment",
+          "#DirectDemocracy"
+        ],
+        "intro": "The New World State launches an extraordinary initiative for the preservation of the seas and the removal of plastic waste. A concrete commitment based on direct democracy and environmental protection.",
+        "title": "Free Oceans: The New World State's New Global Plastic Collection Project",
+        "content": "<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">A Concrete Commitment to Our Seas</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">The safeguarding of our maritime heritage represents an absolute priority for the <strong>New World State</strong>. In response to the growing threat of plastic pollution, our sovereign institutions have launched a global and innovative action plan. This project combines advanced technology with the active participation of every single citizen, proving that the future of our planet depends on the choices we make today.</p>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">How the Collection Project Works</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">The plan involves the deployment of autonomous fleets and intelligent monitoring systems positioned in the most critical ocean points. Through a network of digital sensors and the supervision of our global community, remediation operations will be coordinated in real time.</p>\n\n<ul class=\"list-disc list-outside space-y-2.5 my-6 text-slate-700 pl-7 font-sans\">\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Active Removal:</strong> Installation of ecological barriers in rivers and river mouths.</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Advanced Recycling:</strong> Transformation of collected waste into useful materials for infrastructure.</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Total Traceability:</strong> Public monitoring of every stage of the process through our digital platform.</li>\n</ul>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Participatory Democracy and a Sustainable Future</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">This great environmental milestone was made possible thanks to the popular will expressed through our direct democracy channels. The <strong>New World State</strong> thus confirms its mission: to protect global commons and guarantee a rule of law that respects nature and future generations. We invite all citizens to actively participate in upcoming public consultation tables to further enhance our ecological policies.</p>"
+      },
+      "es": {
+        "tags": [
+          "#SaludDeLosOceanos",
+          "#NewWorldState",
+          "#AmbienteSostenible",
+          "#DemocraciaDirecta"
+        ],
+        "intro": "El New World State lanza una iniciativa extraordinaria para la salvaguardia de los mares y la eliminación de residuos plásticos. Un compromiso concreto basado en la democracia directa y la protección del medio ambiente.",
+        "title": "Océanos Libres: El Nuevo Proyecto Global del New World State para la Recogida de Plásticos",
+        "content": "<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Un Compromiso Concreto con Nuestros Mares</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">La salvaguardia del patrimonio marítimo representa una prioridad absoluta para el <strong>New World State</strong>. En respuesta a la creciente amenaza de la contaminación por plásticos, nuestras instituciones soberanas han puesto en marcha un plan de acción global e innovador. Este proyecto une la tecnología avanzada con la participación activa de cada ciudadano, demostrando que el futuro de nuestro planeta depende de las decisiones que tomamos hoy.</p>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Cómo Funciona el Proyecto de Recogida</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">El plan prevé el empleo de flotas autónomas y sistemas de monitorización inteligentes ubicados en los puntos más críticos de los océanos. A través de una red de sensores digitales y la supervisión de nuestra comunidad global, las operaciones de limpieza se coordinarán en tiempo real.</p>\n\n<ul class=\"list-disc list-outside space-y-2.5 my-6 text-slate-700 pl-7 font-sans\">\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Eliminación activa:</strong> Instalación de barreras ecológicas en ríos y desembocaduras.</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Reciclaje avanzado:</strong> Transformación de los residuos recogidos en materiales útiles para las infraestructuras.</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Trazabilidad total:</strong> Seguimiento público de cada fase del proceso mediante nuestra plataforma digital.</li>\n</ul>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Democracia Participativa y Futuro Sostenible</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">Este gran logro medioambiental ha sido posible gracias a la voluntad popular expresada a través de nuestros canales de democracia directa. El <strong>New World State</strong> confirma así su misión: proteger los bienes comunes globales y garantizar un estado de derecho que respete la naturaleza y a las futuras generaciones. Invitamos a todos los ciudadanos a participar activamente en las próximas mesas de consulta pública para potenciar aún más nuestras políticas ecológicas.</p>"
+      },
+      "fr": {
+        "tags": [
+          "#SanteDesOceans",
+          "#NewWorldState",
+          "#EnvironnementDurable",
+          "#DemocratieDirecte"
+        ],
+        "intro": "Le New World State lance une initiative extraordinaire pour la sauvegarde des mers et l'élimination des déchets plastiques. Un engagement concret fondé sur la démocratie directe et la protection de l'environnement.",
+        "title": "Océans Libres : Le Nouveau Projet Global du New World State pour la Collecte des Plastiques",
+        "content": "<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Un engagement concret pour nos mers</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">La sauvegarde du patrimoine maritime représente une priorité absolue pour le <strong>New World State</strong>. En réponse à la menace croissante de la pollution plastique, nos institutions souveraines ont lancé un plan d'action mondial et novateur. Ce projet associe une technologie de pointe à la participation active de chaque citoyen, prouvant que l'avenir de notre planète dépend des choix que nous faisons aujourd'hui.</p>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Comment fonctionne le projet de collecte</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">Le plan prévoit le déploiement de flottes autonomes et de systèmes de surveillance intelligents répartis dans les zones océaniques les plus critiques. Grâce à un réseau de capteurs numériques et à la supervision de notre communauté mondiale, les opérations de dépollution seront coordonnées en temps réel.</p>\n\n<ul class=\"list-disc list-outside space-y-2.5 my-6 text-slate-700 pl-7 font-sans\">\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Élimination active :</strong> Installation de barrières écologiques dans les fleuves et les estuaires.</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Recyclage avancé :</strong> Transformation des déchets collectés en matériaux utiles pour les infrastructures.</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Traçabilité totale :</strong> Suivi public de chaque étape du processus via notre plateforme numérique.</li>\n</ul>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Démocratie participative et avenir durable</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">Cette grande avancée environnementale a été rendue possible grâce à la volonté populaire exprimée à travers nos canaux de démocratie directe. Le <strong>New World State</strong> confirme ainsi sa mission : protéger les biens communs mondiaux et garantir un État de droit qui respecte la nature et les générations futures. Nous invitons tous les citoyens à participer activement aux prochaines tables de consultation publique afin de renforcer encore nos politiques écologiques.</p>"
+      },
+      "hi": {
+        "tags": [
+          "#महासागरस्वास्थ्य",
+          "#NewWorldState",
+          "#स्थायीपर्यावरण",
+          "#प्रत्यक्षलोकतंत्र"
+        ],
+        "intro": "New World State समुद्रों के संरक्षण और प्लास्टिक कचरे को हटाने के लिए एक असाधारण पहल शुरू करता है। प्रत्यक्ष लोकतंत्र और पर्यावरण संरक्षण पर आधारित एक ठोस प्रतिबद्धता।",
+        "title": "मुक्त महासागर: प्लास्टिक एकत्र करने के लिए New World State की नई वैश्विक परियोजना",
+        "content": "<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">हमारे समुद्रों के प्रति एक ठोस प्रतिबद्धता</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">समुद्री धरोहर की रक्षा करना <strong>New World State</strong> के लिए सर्वोच्च प्राथमिकता है। प्लास्टिक प्रदूषण के बढ़ते खतरे के जवाब में, हमारे संप्रभु संस्थानों ने एक वैश्विक और नवीन कार्य योजना शुरू की है। यह परियोजना उन्नत तकनीक को प्रत्येक नागरिक की सक्रिय भागीदारी के साथ जोड़ती है, यह साबित करती है कि हमारे ग्रह का भविष्य आज हमारे द्वारा लिए गए निर्णयों पर निर्भर करता है।</p>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">संग्रह परियोजना कैसे काम करती है</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">इस योजना में महासागरों के सबसे महत्वपूर्ण बिंदुओं पर तैनात स्वायत्त बेड़े और बुद्धिमान निगरानी प्रणालियों का उपयोग शामिल है। डिजिटल सेंसर के नेटवर्क और हमारे वैश्विक समुदाय की देखरेख के माध्यम से, सफाई कार्यों का वास्तविक समय में समन्वय किया जाएगा।</p>\n\n<ul class=\"list-disc list-outside space-y-2.5 my-6 text-slate-700 pl-7 font-sans\">\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>सक्रिय निष्कासन:</strong> नदियों और मुहानों में पारिस्थितिक बाधाओं की स्थापना।</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>उन्नत पुनर्चक्रण:</strong> एकत्र कचरे को बुनियादी ढांचे के लिए उपयोगी सामग्रियों में बदलना।</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>पूर्ण ट्रैसेबिलिटी:</strong> हमारे डिजिटल प्लेटफॉर्म के माध्यम से प्रक्रिया के प्रत्येक चरण की सार्वजनिक निगरानी।</li>\n</ul>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">सहभागी लोकतंत्र और एक स्थायी भविष्य</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">यह महान पर्यावरणीय उपलब्धि हमारे प्रत्यक्ष लोकतंत्र चैनलों के माध्यम से व्यक्त की गई जनइच्छा के कारण संभव हुई है। इस प्रकार <strong>New World State</strong> अपने मिशन की पुष्टि करता है: वैश्विक साझा संपदा की रक्षा करना और एक ऐसे कानून के शासन की गारंटी देना जो प्रकृति और भावी पीढ़ियों का सम्मान करता है। हम अपनी पारिस्थितिक नीतियों को और अधिक मजबूत करने के लिए आगामी सार्वजनिक परामर्श तालिकाओं में सक्रिय रूप से भाग लेने के लिए सभी नागरिकों को आमंत्रित करते हैं।</p>"
+      },
+      "ja": {
+        "tags": [
+          "#海洋の健康",
+          "#NewWorldState",
+          "#持続可能な環境",
+          "#直接民主主義"
+        ],
+        "intro": "ニュージョージア・ステートは、海洋の保全とプラスチック廃棄物の撤去に向けた画期的なイニシアチブを立ち上げました。直接民主主義と環境保護に基づく具体的なコミットメントです。",
+        "title": "自由な海：プラスチック回収に向けたニュージョージア・ステートの新しいグローバルプロジェクト",
+        "content": "<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">私たちの海に対する具体的なコミットメント</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">海洋遺産の保護は、<strong>New World State</strong>にとって最優先事項です。プラスチック汚染という高まる脅威に対応するため、私たちの主権機関はグローバルで革新的な行動計画を策定しました。このプロジェクトは、先進技術とすべての市民の積極的な参加を結び付け、私たちの惑星の未来が今日私たちが下す選択にかかっていることを証明するものです。</p>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">回収プロジェクトの仕組み</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">この計画には、海洋の最も重要な地点に配備された自律型艦隊と知能型監視システムの利用が含まれています。デジタルセンサーのネットワークとグローバルコミュニティの監督を通じて、浄化作業はリアルタイムで調整されます。</p>\n\n<ul class=\"list-disc list-outside space-y-2.5 my-6 text-slate-700 pl-7 font-sans\">\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>積極的な回収：</strong>河川や河口への生態学的バリアの設置。</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>高度なリサイクル：</strong>収集された廃棄物をインフラに役立つ素材へと変換。</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>完全なトレーサビリティ：</strong>私たちのデジタルプラットフォームを通じたプロセスの各段階の公開モニタリング。</li>\n</ul>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">参加型民主主義と持続可能な未来</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">この偉大な環境的マイルストーンは、直接民主主義のチャネルを通じて表明された民意のおかげで可能になりました。<strong>New World State</strong>はこれにより、地球規模の共有財産を保護し、自然と将来の世代を尊重する法の支配を保証するという自らの使命を確認します。私たちは、生態学的政策をさらに強化するため、次回のパブリック・コンサルテーション（意見公募）テーブルにすべての市民が積極的に参加することを呼びかけます。</p>"
+      },
+      "pt": {
+        "tags": [
+          "#SaudeDosOceanos",
+          "#NewWorldState",
+          "#AmbienteSustentavel",
+          "#DemocraciaDireta"
+        ],
+        "intro": "O New World State lança uma iniciativa extraordinária para a salvaguarda dos mares e a remoção de resíduos plásticos. Um compromisso concreto baseado na democracia direta e na proteção ambiental.",
+        "title": "Oceanos Livres: O Novo Projeto Global do New World State para a Recolha de Plásticos",
+        "content": "<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Um Compromisso Concreto para com os Nossos Mares</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">A salvaguarda do património marítimo representa uma prioridade absoluta para o <strong>New World State</strong>. Em resposta à crescente ameaça da poluição por plástico, as nossas instituições soberanas lançaram um plano de ação global e inovador. Este projeto une a tecnologia avançada à participação ativa de cada cidadão, demonstrando que o futuro do nosso planeta depende das escolhas que fazemos hoje.</p>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Como Funciona o Projeto de Recolha</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">O plano prevê a utilização de frotas autónomas e sistemas de monitorização inteligentes localizados nos pontos mais críticos dos oceanos. Através de uma rede de sensores digitais e da supervisão da nossa comunidade global, as operações de limpeza serão coordenadas em tempo real.</p>\n\n<ul class=\"list-disc list-outside space-y-2.5 my-6 text-slate-700 pl-7 font-sans\">\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Remoção ativa:</strong> Instalação de barreiras ecológicas em rios e estuários.</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Reciclagem avançada:</strong> Transformação dos resíduos recolhidos em materiais úteis para as infraestruturas.</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Rastreabilidade total:</strong> Monitorização pública de cada fase do processo através da nossa plataforma digital.</li>\n</ul>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Democracia Participativa e Futuro Sustentável</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">Esta grande conquista ambiental foi tornada possível graças à vontade popular expressa através dos nossos canais de democracia direta. O <strong>New World State</strong> confirma assim a sua missão: proteger os bens comuns globais e garantir um estado de direito que respeite a natureza e as gerações futuras. Convidamos todos os cidadãos a participar ativamente nas próximas mesas de consulta pública para potenciar ainda mais as nossas políticas ecológicas.</p>"
+      },
+      "ru": {
+        "tags": [
+          "#ЗдоровьеОкеанов",
+          "#NewWorldState",
+          "#УстойчиваяСреда",
+          "#ПрямаяДемократия"
+        ],
+        "intro": "New World State запускает выдающуюся инициативу по защите морей и удалению пластиковых отходов. Конкретное обязательство, основанное на прямой демократии и защите окружающей среды.",
+        "title": "Свободные океаны: Новый глобальный проект New World State по сбору пластика",
+        "content": "<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Конкретные обязательства перед нашими морями</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">Сохранение морского наследия представляет собой абсолютный приоритет для <strong>New World State</strong>. В ответ на растущую угрозу пластикового загрязнения наши суверенные институты разработали глобальный и инновационный план действий. Этот проект объединяет передовые технологии и активное участие каждого гражданина, доказывая, что будущее нашей планеты зависит от выборов, которые мы делаем сегодня.</p>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Как работает проект по сбору</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">План предусматривает использование автономных флотов и интеллектуальных систем мониторинга, размещенных в наиболее критических точках океанов. Посредством сети цифровых датчиков и под надзором нашего мирового сообщества операции по очистке будут координироваться в режиме реального времени.</p>\n<ul class=\"list-disc list-outside space-y-2.5 my-6 text-slate-700 pl-7 font-sans\">\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Активное удаление:</strong> Установка экологических барьеров в реках и устьях.</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Усовершенствованная переработка:</strong> Превращение собранных отходов в полезные материалы для инфраструктуры.</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Полная прослеживаемость:</strong> Публичный мониторинг каждого этапа процесса через нашу цифровую платформу.</li>\n</ul>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">Партисипативная демократия и устойчивое будущее</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">Это великое экологическое достижение стало возможным благодаря народной воле, выраженной через наши каналы прямой демократии. Таким образом, <strong>New World State</strong> подтверждает свою миссию: защищать глобальное общественное достояние и гарантировать верховенство закона, уважающее природу и будущие поколения. Мы приглашаем всех граждан активно участвовать в предстоящих общественных консультациях для дальнейшего укрепления нашей экологической политики.</p>"
+      },
+      "zh": {
+        "tags": [
+          "#海洋健康",
+          "#NewWorldState",
+          "#可持续环境",
+          "#直接民主"
+        ],
+        "intro": "新世界国家发起了一项旨在保护海洋和清除塑料垃圾的非凡倡议。这是一项基于直接民主和环境保护的具体承诺。",
+        "title": "自由海洋：新世界国家塑料回收全新全球计划",
+        "content": "<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">对我方海洋的切实承诺</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">保护海洋遗产是<strong>New World State</strong>的绝对优先事项。为了应对日益严峻的塑料污染威胁，我们的主权机构推出了一项全球性创新行动计划。该项目将先进技术与每位公民的积极参与结合起来，证明了我们星球的未来取决于我们今天所做出的抉择。</p>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">回收项目如何运作</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">该计划包括部署位于海洋最关键地点的自主船队和智能监测系统。通过数字传感器网络和全球共同体的监督，清理行动将进行实时协调。</p>\n\n<ul class=\"list-disc list-outside space-y-2.5 my-6 text-slate-700 pl-7 font-sans\">\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>主动清除：</strong>在河流和河口安装生态屏障。</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>高级回收：</strong>将收集到的废物转化为基础设施的有用材料。</li>\n<li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>全面可追溯性：</strong>通过我们的数字平台对过程的每个阶段进行公开监督。</li>\n</ul>\n\n<h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">参与式民主与可持续未来</h3>\n\n<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">这一伟大的环保里程碑是通过我们直接民主渠道表达的民意实现的。<strong>New World State</strong>因此重申了其使命：保护全球公域，并保证尊重自然和未来一代的法治。我们诚邀所有公民积极参与即将到来的公众协商会议，以进一步加强我们的生态政策。</p>"
+      }
+    },
+    "relatedArticleIds": []
+  },
+  {
     "id": "art-oltre-le-divisioni-religiosa",
     "slug": "oltre-le-divisioni-il-new-world-state-e-la-nuova-era-della-coesistenza-religiosa",
     "tags": [

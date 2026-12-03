@@ -4532,6 +4532,16 @@ CREATE TABLE citizens (
           article.title = String(article.title || 'Articolo New World State').trim() || 'Articolo New World State';
           article.updatedAt = new Date().toISOString();
           await queryDb('DELETE FROM nws_news_deleted WHERE id = $1', [String(article.id)]).catch(() => {});
+          const slugConflictsMod = await queryDb(
+            "SELECT id FROM nws_news_articles WHERE (slug = $1 OR data->>'slug' = $1) AND id <> $2",
+            [article.slug, String(article.id)]
+          ).catch(() => []);
+          for (const sc of (slugConflictsMod || [])) {
+            if (sc && sc.id) {
+              await queryDb('INSERT INTO nws_news_deleted (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [String(sc.id)]).catch(() => {});
+              await queryDb('DELETE FROM nws_news_articles WHERE id = $1', [String(sc.id)]).catch(() => {});
+            }
+          }
           await queryDb(`
             INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
             VALUES ($1, $2, $3, $4::jsonb, NOW())
@@ -5434,13 +5444,27 @@ CREATE TABLE citizens (
           };
 
           await queryDb('DELETE FROM nws_news_deleted WHERE id = $1', [cleanId]).catch(() => {});
+          const slugConflicts = await queryDb(
+            "SELECT id FROM nws_news_articles WHERE (slug = $1 OR data->>'slug' = $1) AND id <> $2",
+            [cleanSlug, cleanId]
+          ).catch(() => []);
+          const replacedIds = [];
+          for (const sc of (slugConflicts || [])) {
+            if (sc && sc.id) {
+              const oldId = String(sc.id);
+              replacedIds.push(oldId);
+              await queryDb('INSERT INTO nws_news_deleted (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [oldId]).catch(() => {});
+              await queryDb('DELETE FROM nws_news_articles WHERE id = $1', [oldId]).catch(() => {});
+            }
+          }
+
           await queryDb(`
             INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
             VALUES ($1, $2, $3, $4::jsonb, NOW())
             ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug, title = EXCLUDED.title, data = EXCLUDED.data, updated_at = NOW()
           `, [cleanId, cleanSlug, cleanTitle, JSON.stringify(normalizedArticle)]);
 
-          return new Response(JSON.stringify({ success: true, savedToDb: true, article: normalizedArticle }), {
+          return new Response(JSON.stringify({ success: true, savedToDb: true, article: normalizedArticle, replacedDuplicateIds: replacedIds }), {
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
         } catch (err) {
@@ -5508,8 +5532,30 @@ CREATE TABLE citizens (
               }
             }
 
-            const cleanSlug = String(chosen.slug || id).trim() || id;
+            let cleanSlug = String(chosen.slug || id).trim() || id;
             const cleanTitle = String(chosen.title || 'Articolo New World State').trim() || 'Articolo New World State';
+
+            // Resolve unique slug collision against another existing ID before INSERT
+            let slugOwner = null;
+            for (const [mId, mArt] of mergedMap.entries()) {
+              if (mId !== id && String(mArt?.slug || '').trim() === cleanSlug) {
+                slugOwner = { id: mId, art: mArt };
+                break;
+              }
+            }
+            if (slugOwner) {
+              const incomingTime = new Date(chosen.updatedAt || chosen.publishedAt || chosen.createdAt || 0).getTime();
+              const ownerTime = new Date(slugOwner.art?.updatedAt || slugOwner.art?.publishedAt || slugOwner.art?.createdAt || 0).getTime();
+              const ownerIsStaticSeed = !/^art-\d/.test(slugOwner.id);
+              if (ownerIsStaticSeed || incomingTime > ownerTime) {
+                await queryDb('INSERT INTO nws_news_deleted (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [slugOwner.id]).catch(() => {});
+                await queryDb('DELETE FROM nws_news_articles WHERE id = $1', [slugOwner.id]).catch(() => {});
+                mergedMap.delete(slugOwner.id);
+              } else {
+                cleanSlug = `${cleanSlug}-${id.slice(-4)}`;
+              }
+            }
+
             const cleanChosen = { ...chosen, id, slug: cleanSlug, title: cleanTitle };
 
             try {

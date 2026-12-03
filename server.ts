@@ -600,8 +600,13 @@ async function runMigrations() {
 
       // Seed nws_news_articles from local FS / initial articles if missing and not deleted
       try {
-        const deletedRes = await client.query('SELECT id FROM nws_news_deleted');
+        const [deletedRes, existingRes] = await Promise.all([
+          client.query('SELECT id FROM nws_news_deleted'),
+          client.query("SELECT id, COALESCE(slug, data->>'slug') AS slug FROM nws_news_articles")
+        ]);
         const deletedSet = new Set(deletedRes.rows.map((r: any) => String(r.id)));
+        const existingIds = new Set(existingRes.rows.map((r: any) => String(r.id)));
+        const existingSlugs = new Set(existingRes.rows.map((r: any) => String(r.slug || '').trim()).filter(Boolean));
         const fsSeedPath = path.join(process.cwd(), 'data', 'news_articles.json');
         let seedArticles: any[] = [];
         if (fs.existsSync(fsSeedPath)) {
@@ -611,12 +616,16 @@ async function runMigrations() {
           } catch (_) {}
         }
         for (const a of seedArticles) {
-          if (a && a.id && !deletedSet.has(String(a.id))) {
+          const aid = a?.id ? String(a.id) : '';
+          const aslug = String(a?.slug || aid).trim();
+          if (aid && !deletedSet.has(aid) && !existingIds.has(aid) && (!aslug || !existingSlugs.has(aslug))) {
             await client.query(`
               INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
               VALUES ($1, $2, $3, $4::jsonb, COALESCE($5::timestamptz, NOW()))
               ON CONFLICT (id) DO NOTHING
-            `, [String(a.id), a.slug || String(a.id), a.title || '', JSON.stringify(a), a.updatedAt || a.publishedAt || a.createdAt || null]);
+            `, [aid, aslug || aid, a.title || 'Articolo New World State', JSON.stringify(a), a.updatedAt || a.publishedAt || a.createdAt || null]);
+            existingIds.add(aid);
+            if (aslug) existingSlugs.add(aslug);
           }
         }
       } catch (seedNewsErr: any) {
@@ -9408,8 +9417,26 @@ Esegui la ricerca con massima precisione dei fatti e genera l'articolo verificat
             if (a && a.id) {
               try {
                 const cId = String(a.id);
-                const cSlug = String(a.slug || cId).trim() || cId;
+                let cSlug = String(a.slug || cId).trim() || cId;
                 const cTitle = String(a.title || 'Articolo New World State').trim() || 'Articolo New World State';
+                const slugOwners = await dbPool.query(
+                  "SELECT id, data FROM nws_news_articles WHERE (slug = $1 OR data->>'slug' = $1) AND id <> $2",
+                  [cSlug, cId]
+                );
+                if (slugOwners.rows.length > 0) {
+                  const ownerRow = slugOwners.rows[0];
+                  const ownerId = String(ownerRow.id);
+                  const ownerData = typeof ownerRow.data === 'string' ? JSON.parse(ownerRow.data) : (ownerRow.data || {});
+                  const inTime = new Date(a.updatedAt || a.publishedAt || a.createdAt || 0).getTime();
+                  const ownTime = new Date(ownerData.updatedAt || ownerData.publishedAt || ownerData.createdAt || 0).getTime();
+                  const ownerIsStaticSeed = !/^art-\d/.test(ownerId);
+                  if (ownerIsStaticSeed || inTime > ownTime) {
+                    await dbPool.query('INSERT INTO nws_news_deleted (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [ownerId]);
+                    await dbPool.query('DELETE FROM nws_news_articles WHERE id = $1', [ownerId]);
+                  } else {
+                    cSlug = `${cSlug}-${cId.slice(-4)}`;
+                  }
+                }
                 await dbPool.query(`
                   INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
                   VALUES ($1, $2, $3, $4::jsonb, NOW())
@@ -11560,24 +11587,30 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
           const dbList = res.rows.map(r => typeof r.data === 'string' ? JSON.parse(r.data) : r.data).filter(Boolean);
 
           const mergedMap = new Map<string, any>();
+          const mergedSlugs = new Set<string>();
           for (const a of dbList) {
             if (a && a.id && !deletedSet.has(String(a.id)) && !isInternalTestArticleId(String(a.id), a.title)) {
-              mergedMap.set(String(a.id), { ...a, status: normalizeServerStatus(a.status) });
+              const norm = { ...a, status: normalizeServerStatus(a.status) };
+              mergedMap.set(String(a.id), norm);
+              if (norm.slug) mergedSlugs.add(String(norm.slug).trim());
             }
           }
 
-          // Merge any baseline FS articles not yet present in PostgreSQL (never overwrite newer DB records!)
+          // Merge any baseline FS articles not yet present in PostgreSQL (never overwrite newer DB records or duplicate slugs!)
           let seededMissing = false;
           for (const fa of fsArticles) {
-            if (fa && fa.id && !deletedSet.has(String(fa.id)) && !isInternalTestArticleId(String(fa.id), fa.title) && !mergedMap.has(String(fa.id))) {
+            const fid = fa?.id ? String(fa.id) : '';
+            const fslug = String(fa?.slug || fid).trim();
+            if (fid && !deletedSet.has(fid) && !isInternalTestArticleId(fid, fa.title) && !mergedMap.has(fid) && (!fslug || !mergedSlugs.has(fslug))) {
               const norm = { ...fa, status: normalizeServerStatus(fa.status) };
-              mergedMap.set(String(fa.id), norm);
+              mergedMap.set(fid, norm);
+              if (fslug) mergedSlugs.add(fslug);
               seededMissing = true;
               dbPool.query(`
                 INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
                 VALUES ($1, $2, $3, $4::jsonb, NOW())
                 ON CONFLICT (id) DO NOTHING
-              `, [String(norm.id), norm.slug || String(norm.id), norm.title || 'Articolo New World State', JSON.stringify(norm)]).catch(() => {});
+              `, [fid, fslug || fid, norm.title || 'Articolo New World State', JSON.stringify(norm)]).catch(() => {});
             }
           }
 
@@ -11694,6 +11727,17 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
       if (dbPool) {
         try {
           await dbPool.query('DELETE FROM nws_news_deleted WHERE id = $1', [targetId]);
+          const slugConflicts = await dbPool.query(
+            "SELECT id FROM nws_news_articles WHERE (slug = $1 OR data->>'slug' = $1) AND id <> $2",
+            [targetSlug, targetId]
+          );
+          for (const sc of slugConflicts.rows) {
+            if (sc && sc.id) {
+              const oldId = String(sc.id);
+              await dbPool.query('INSERT INTO nws_news_deleted (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [oldId]);
+              await dbPool.query('DELETE FROM nws_news_articles WHERE id = $1', [oldId]);
+            }
+          }
           await dbPool.query(`
             INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
             VALUES ($1, $2, $3, $4::jsonb, NOW())
@@ -11711,7 +11755,7 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
       }
 
       const current = getServerArticles();
-      const filtered = current.filter(a => a && String(a.id) !== targetId);
+      const filtered = current.filter(a => a && String(a.id) !== targetId && String(a.slug || '').trim() !== targetSlug);
       const updated = [normalized, ...filtered].sort((a, b) =>
         new Date(b.publishedAt || b.createdAt || 0).getTime() - new Date(a.publishedAt || a.createdAt || 0).getTime()
       );
