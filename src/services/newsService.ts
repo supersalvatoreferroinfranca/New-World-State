@@ -967,6 +967,12 @@ function removeArticleFromBackup(id: string): void {
 }
 
 // Articles Management
+function isTestArticle(id?: string, title?: string): boolean {
+  const s = String(id || '').toLowerCase();
+  const t = String(title || '').toLowerCase();
+  return s.includes('test') || s.includes('synth') || s.includes('verify') || s.startsWith('art-test-') || s.startsWith('art-verify-') || s.startsWith('art-synth-') || t.includes('test fallback') || t.includes('test fix');
+}
+
 export function getArticles(): NewsArticle[] {
   const deletedIds = getDeletedArticleIds();
   let primary: NewsArticle[] = [];
@@ -976,7 +982,7 @@ export function getArticles(): NewsArticle[] {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) {
         primary = parsed
-          .filter((a: NewsArticle) => a && a.id && !deletedIds.has(String(a.id)))
+          .filter((a: NewsArticle) => a && a.id && !deletedIds.has(String(a.id)) && !isTestArticle(String(a.id), a.title))
           .map((a: NewsArticle) => ({
             ...a,
             status: normalizeArticleStatus(a.status)
@@ -987,11 +993,11 @@ export function getArticles(): NewsArticle[] {
     console.error('[NEWS-SERVICE] Error reading articles:', e);
   }
 
-  const backup = getBackupArticles().filter(a => !deletedIds.has(String(a.id)));
+  const backup = getBackupArticles().filter(a => !deletedIds.has(String(a.id)) && !isTestArticle(String(a.id), a.title));
   if (primary.length > 0) {
     if (backup.length > 0) {
       const existingIds = new Set(primary.map(a => String(a.id)));
-      const recovered = backup.filter(b => !existingIds.has(String(b.id)));
+      const recovered = backup.filter(b => !existingIds.has(String(b.id)) && !isTestArticle(String(b.id), b.title));
       if (recovered.length > 0) {
         return [...recovered, ...primary];
       }
@@ -1000,7 +1006,7 @@ export function getArticles(): NewsArticle[] {
   }
 
   const seeds = INITIAL_ARTICLES
-    .filter(a => !deletedIds.has(String(a.id)))
+    .filter(a => !deletedIds.has(String(a.id)) && !isTestArticle(String(a.id), a.title))
     .map(a => ({
       ...a,
       status: normalizeArticleStatus(a.status)
@@ -1060,7 +1066,8 @@ function removeDeletedArticleId(id: string): void {
 }
 
 export function saveLocalArticlesOnly(articles: NewsArticle[]): NewsArticle[] {
-  const normalized = articles.map(a => ({
+  const clean = articles.filter(a => a && !isTestArticle(String(a.id), a.title));
+  const normalized = clean.map(a => ({
     ...a,
     status: normalizeArticleStatus(a.status)
   }));

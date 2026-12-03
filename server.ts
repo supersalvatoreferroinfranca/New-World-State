@@ -249,9 +249,10 @@ async function getLogoAsBase64(): Promise<string> {
 async function runMigrations() {
   if (!dbPool) return;
   try {
-    console.log('[MIGRATION] Checking schema for citizens table...');
+    console.log('[MIGRATION] Checking schema and purging test articles...');
     const client = await dbPool.connect();
     try {
+      await client.query(`DELETE FROM nws_news_articles WHERE id LIKE '%test%' OR data->>'title' ILIKE '%test%' OR data->>'title' ILIKE '%fallback%' OR data->>'title' ILIKE '%fix 500%'`);
       // Create citizenCode alfanumerico se assente
       await client.query(`ALTER TABLE citizens ADD COLUMN IF NOT EXISTS "citizenCode" TEXT UNIQUE`);
       // Create rejectionReason se assente
@@ -11563,9 +11564,11 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
             } catch {}
           }
 
-          const result = Array.from(mergedMap.values()).sort((a, b) =>
-            new Date(b.publishedAt || b.createdAt || 0).getTime() - new Date(a.publishedAt || a.createdAt || 0).getTime()
-          );
+          const result = Array.from(mergedMap.values())
+            .filter(a => a && !isInternalTestArticleId(String(a.id), a.title))
+            .sort((a, b) =>
+              new Date(b.publishedAt || b.createdAt || 0).getTime() - new Date(a.publishedAt || a.createdAt || 0).getTime()
+            );
           if (result.length > 0) {
             if (seededMissing || dbList.length !== fsArticles.length) {
               saveServerArticles(result);
