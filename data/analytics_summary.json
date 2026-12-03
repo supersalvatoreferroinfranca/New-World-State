@@ -2,7 +2,7 @@
   "totalPageViews": 1526,
   "uniqueVisitors": 412,
   "totalSessions": 530,
-  "totalTimeSpentSeconds": 369118,
+  "totalTimeSpentSeconds": 369852,
   "bounceSessions": 182,
   "visitors": {},
   "pageViewsByTab": {
@@ -14,7 +14,7 @@
     },
     "news": {
       "views": 442,
-      "timeSpent": 112950,
+      "timeSpent": 113684,
       "uniqueVisitors": 290,
       "label": "Quotidiano Sovrano New World State"
     },
@@ -145,7 +145,7 @@
     "Ginevra": 35,
     "Parigi": 28,
     "Altre Località": 137,
-    "Catania": 803
+    "Catania": 806
   },
   "sources": {
     "direct": 724,
@@ -427,17 +427,17 @@
       "countryCode": "IT",
       "entryPage": "welcome",
       "entryPageLabel": "Portale Istituzionale",
-      "currentTab": "mondial",
-      "currentTabLabel": "Mondial",
-      "timeSpentSeconds": 4704,
-      "durationFormatted": "1h 18m",
-      "isOnline": true,
+      "currentTab": "news",
+      "currentTabLabel": "Quotidiano Sovrano",
+      "timeSpentSeconds": 4800,
+      "durationFormatted": "1h 20m",
+      "isOnline": false,
       "deviceType": "desktop",
       "browser": "Firefox",
       "os": "Windows",
       "ipMasked": "93.148.xxx.xxx",
       "referrer": "direct",
-      "lastActive": 1795692056192
+      "lastActive": 1796297891788
     },
     {
       "id": "vis_muwv9jx3_1dx3",

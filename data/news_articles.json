@@ -1,5 +1,35 @@
 [
   {
+    "id": "art-oceani-liberi-2026",
+    "title": "Oceani Liberi: Il Nuovo Progetto Globale del New World State per la Raccolta delle Plastiche",
+    "slug": "oceani-liberi-il-nuovo-progetto-globale-del-new-world-state-per-la-raccolta-delle-plastiche",
+    "categoryId": "cat-cultura",
+    "intro": "Un ambizioso piano ecologico globale promosso dal New World State per la bonifica degli oceani, il riciclo avanzato delle microplastiche e la protezione degli ecosistemi marini.",
+    "content": "<p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">Gli oceani del pianeta rappresentano il polmone blu e la fonte primaria di biodiversità della Terra, oggi drammaticamente minacciati dall'accumulo millenario di rifiuti plastici e microplastiche. Di fronte all'inerzia delle politiche ambientali tradizionali, il <strong>New World State</strong> lancia ufficialmente il programma globale <em>Oceani Liberi</em>, un'iniziativa federale per la rimozione attiva dei rifiuti marini e la riconversione ecologica delle filiere produttive.</p><h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">1. Tecnologie di bonifica decentralizzate</h3><p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">Il progetto prevede l'installazione di barriere autonome a energia solare e stazioni di raccolta nei bacini oceanici più critici, coordinate da una rete di monitoraggio satellitare e open-source gestita dai Custodi Ambientali del New World State. Ogni tonnellata di plastica raccolta viene tracciata e destinata a impianti di riciclo circolare ad alta efficienza.</p><blockquote class=\"border-l-4 border-brand-gold bg-amber-50/70 p-5 my-6 rounded-r-2xl italic text-slate-800 text-base leading-relaxed\">«La sovranità ecologica è il fondamento della vita futura; ripulire i mari significa restituire integrità e salute all'intera comunità planetaria.»<br><br><strong>— Assemblea per la Biosfera del New World State</strong></blockquote><h3 class=\"font-serif text-xl font-bold text-[#0a1c3e] mt-8 mb-3 tracking-tight\">2. Coinvolgimento delle comunità costiere</h3><p class=\"article-p leading-relaxed text-slate-700 text-base md:text-lg mb-6 font-sans\">Il programma non si limita alla rimozione in alto mare, ma sostiene direttamente le comunità costiere attraverso incentivi economici etici, borse di studio ecologiche e programmi educativi nelle scuole per prevenire l'immissione di nuovi inquinanti nei corsi d'acqua.</p><ul class=\"list-disc list-outside space-y-2.5 my-6 text-slate-700 pl-7 font-sans\"><li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Stazioni di Raccolta Certificate:</strong> Reti locali di recupero con tracciabilità digitale dei materiali.</li><li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Fondo Sovrano Ecologico:</strong> Risorse dedicate alla ricerca su biopolimeri e materiali biodegradabili alternativi.</li><li class=\"leading-relaxed text-slate-700 text-base md:text-lg font-sans my-1.5\"><strong>Cooperazione Internazionale:</strong> Apertura della piattaforma a tutte le associazioni e nazioni che desiderano partecipare senza intermediari speculativi.</li></ul>",
+    "images": [
+      {
+        "type": "image",
+        "source": "url",
+        "url": "https://images.unsplash.com/photo-1484291470158-b1f8dba7fe85?auto=format&fit=crop&w=1200&q=80",
+        "caption": "Protezione degli oceani e bonifica ambientale nel New World State."
+      }
+    ],
+    "tags": [
+      "Ecologia",
+      "OceaniLiberi",
+      "NewWorldState",
+      "Ambiente",
+      "Sostenibilità"
+    ],
+    "authorName": "SALVATORE NICOLÒ FILIPPO FERRO INFRANCA",
+    "authorRole": "Cronista & Custode Ecologico",
+    "status": "pubblicato",
+    "createdAt": "2026-12-02T10:00:00.000Z",
+    "publishedAt": "2026-12-02T10:30:00.000Z",
+    "updatedAt": "2026-12-03T03:35:00.000Z",
+    "isFeatured": true
+  },
+  {
     "id": "art-oltre-le-divisioni-religiosa",
     "slug": "oltre-le-divisioni-il-new-world-state-e-la-nuova-era-della-coesistenza-religiosa",
     "tags": [

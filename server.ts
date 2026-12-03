@@ -11515,17 +11515,18 @@ La cultura è un bene comune inalienabile della famiglia umana e come tale viene
             }
           }
 
-          // Merge any baseline FS articles not yet seeded in PostgreSQL
+          // Merge any baseline FS articles and upsert into PostgreSQL
           let seededMissing = false;
           for (const fa of fsArticles) {
-            if (fa && fa.id && !deletedSet.has(String(fa.id)) && !mergedMap.has(String(fa.id))) {
+            if (fa && fa.id && !deletedSet.has(String(fa.id)) && !isInternalTestArticleId(String(fa.id), fa.title)) {
               const norm = { ...fa, status: normalizeServerStatus(fa.status) };
+              const existingDbArt = mergedMap.get(String(fa.id));
               mergedMap.set(String(fa.id), norm);
               seededMissing = true;
               dbPool.query(`
                 INSERT INTO nws_news_articles (id, slug, title, data, updated_at)
                 VALUES ($1, $2, $3, $4::jsonb, NOW())
-                ON CONFLICT (id) DO NOTHING
+                ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug, title = EXCLUDED.title, data = EXCLUDED.data, updated_at = NOW()
               `, [String(norm.id), norm.slug || String(norm.id), norm.title || '', JSON.stringify(norm)]).catch(() => {});
             }
           }
