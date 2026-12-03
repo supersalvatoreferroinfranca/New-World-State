@@ -107,6 +107,28 @@ export function NewsSyncDiagnosticModal({
     }
   };
 
+  const handlePublishSingle = async (art: NewsArticle) => {
+    addLog(`Pubblicazione immediata articolo ID #${art.id} ("${art.title}") online su DB...`, 'info');
+    try {
+      const publishedArt: NewsArticle = {
+        ...art,
+        status: 'pubblicato',
+        publishedAt: art.publishedAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+      const res = await upsertArticleToServer(publishedArt);
+      if (res.success) {
+        addLog(`Articolo ID #${art.id} pubblicato e sincronizzato con successo sul database pubblico!`, 'success');
+        loadData();
+        onArticlesUpdated?.();
+      } else {
+        addLog(`Fallita pubblicazione per ID #${art.id}: ${res.message || 'Errore'}`, 'error');
+      }
+    } catch (e: any) {
+      addLog(`Eccezione pubblicazione ID #${art.id}: ${e.message}`, 'error');
+    }
+  };
+
   const handleRunLiveApiTest = async () => {
     setTestResult({ running: true });
     addLog('Avvio test live delle API di scrittura /api/news/article e /api/news/sync...', 'info');
@@ -302,6 +324,15 @@ export function NewsSyncDiagnosticModal({
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handlePublishSingle(art)}
+                          className="px-3.5 py-2 rounded-xl bg-emerald-500 text-white text-xs font-bold hover:bg-emerald-400 transition cursor-pointer flex items-center gap-1.5 shadow"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Pubblica Online</span>
+                        </button>
+
                         <button
                           type="button"
                           onClick={() => handleForceUploadSingle(art)}
