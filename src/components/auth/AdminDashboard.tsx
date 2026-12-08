@@ -6,6 +6,7 @@ import AdminAnalyticsTab from './AdminAnalyticsTab';
 import AdminTransparencyTab from './AdminTransparencyTab';
 import AdminProjectsTab from './AdminProjectsTab';
 import AdminSitemapTab from './AdminSitemapTab';
+import AdminMondialTab from './AdminMondialTab';
 import CrmEmailClient from '../crm/CrmEmailClient';
 import { 
   Users, 
@@ -38,7 +39,8 @@ import {
   Receipt,
   CreditCard,
   Droplets,
-  Compass
+  Compass,
+  Coins
 } from 'lucide-react';
 
 interface Citizen {
@@ -91,7 +93,9 @@ export default function AdminDashboard() {
   const [passwordError, setPasswordError] = useState<string | null>(null);
 
   // Core navigation state
-  const [activeTab, setActiveTab] = useState<'citizens' | 'analytics' | 'proposals' | 'roles' | 'candidacies' | 'broadcasts' | 'branding' | 'legal' | 'transparency' | 'projects' | 'sitemap' | 'crm'>('citizens');
+  const [activeTab, setActiveTab] = useState<'citizens' | 'mondial' | 'analytics' | 'proposals' | 'roles' | 'candidacies' | 'broadcasts' | 'branding' | 'legal' | 'transparency' | 'projects' | 'sitemap' | 'crm'>('citizens');
+  const [mondialInitialBalance, setMondialInitialBalance] = useState<number>(10000);
+  const [mondialReferralTarget, setMondialReferralTarget] = useState<number>(50);
 
   // Role Applications Candidacies State
   const [roleApplications, setRoleApplications] = useState<any[]>([]);
@@ -659,6 +663,15 @@ export default function AdminDashboard() {
     if (isAuthenticated) {
       fetchCustomRoles();
       fetchGeographicAreas();
+      safeFetch('/api/mondial/config')
+        .then((res) => res.json())
+        .then((data) => {
+          if (data?.success && data?.config) {
+            setMondialInitialBalance(Number(data.config.initial_balance) || 10000);
+            setMondialReferralTarget(Number(data.config.referral_target_count) || 50);
+          }
+        })
+        .catch(() => {});
       if (activeTab === 'citizens') {
         fetchCitizens();
       } else if (activeTab === 'proposals') {
@@ -1185,6 +1198,13 @@ export default function AdminDashboard() {
           <Users className="w-4 h-4 text-brand-gold" /> Anagrafe & Incarichi
         </button>
         <button
+          onClick={() => { setActiveTab('mondial'); setSelectedCitizen(null); }}
+          id="admin-tab-mondial"
+          className={`flex-1 min-w-[160px] py-4 px-4 text-center font-serif font-bold text-xs md:text-sm border-b-2 flex items-center justify-center gap-2 transition ${activeTab === 'mondial' ? 'border-[#0a1c3e] text-[#0a1c3e] bg-white font-black' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+        >
+          <Coins className="w-4 h-4 text-amber-500" /> Dashboard Mondial (Ɱ)
+        </button>
+        <button
           onClick={() => { setActiveTab('analytics'); }}
           className={`flex-1 min-w-[150px] py-4 px-4 text-center font-serif font-bold text-xs md:text-sm border-b-2 flex items-center justify-center gap-2 transition ${activeTab === 'analytics' ? 'border-[#0a1c3e] text-[#0a1c3e] bg-white font-black' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
         >
@@ -1258,7 +1278,7 @@ export default function AdminDashboard() {
 
       <div className="grid grid-cols-1 lg:grid-cols-12">
         {/* LATERALE CONTENUTO TAB (SINISTRA) */}
-        <div className={`${(activeTab === 'legal' || activeTab === 'analytics' || activeTab === 'transparency' || activeTab === 'projects' || activeTab === 'sitemap' || activeTab === 'crm') ? 'lg:col-span-12 xl:col-span-12' : 'lg:col-span-12 xl:col-span-8'} p-6 md:p-8 space-y-6 border-r border-slate-100`}>
+        <div className={`${(activeTab === 'mondial' || activeTab === 'legal' || activeTab === 'analytics' || activeTab === 'transparency' || activeTab === 'projects' || activeTab === 'sitemap' || activeTab === 'crm') ? 'lg:col-span-12 xl:col-span-12' : 'lg:col-span-12 xl:col-span-8'} p-6 md:p-8 space-y-6 border-r border-slate-100`}>
           
           {/* TAB 1: GESTIONE CITTADINI */}
           {activeTab === 'citizens' && (
@@ -1342,7 +1362,7 @@ export default function AdminDashboard() {
                             <td className="py-3.5 px-4 text-center font-mono">
                               <div className="inline-flex flex-col items-center">
                                 <span className="font-bold text-slate-900 bg-amber-50 border border-amber-200/80 px-2.5 py-1 rounded-lg text-xs">
-                                  {(cit.mondialBalance !== undefined && cit.mondialBalance !== null ? Number(cit.mondialBalance) : 5000).toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ
+                                  {(cit.mondialBalance !== undefined && cit.mondialBalance !== null ? Number(cit.mondialBalance) : mondialInitialBalance).toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ
                                 </span>
                                 {cit.mondialReferralCount > 0 && (
                                   <span className="text-[9.5px] text-emerald-700 font-semibold mt-0.5">
@@ -2063,6 +2083,16 @@ export default function AdminDashboard() {
             />
           )}
 
+          {activeTab === 'mondial' && (
+            <AdminMondialTab
+              adminPassword={getAdminPassword()}
+              onConfigUpdated={(cfg) => {
+                setMondialInitialBalance(Number(cfg.initial_balance) || 10000);
+                setMondialReferralTarget(Number(cfg.referral_target_count) || 50);
+              }}
+            />
+          )}
+
           {activeTab === 'crm' && (
             <div className="space-y-4 animate-fade-in">
               <CrmEmailClient />
@@ -2072,7 +2102,7 @@ export default function AdminDashboard() {
         </div>
 
         {/* LATERALE DETTAGLIO / WORKSPACE (DESTRA) */}
-        {activeTab !== 'legal' && activeTab !== 'analytics' && activeTab !== 'transparency' && activeTab !== 'projects' && activeTab !== 'sitemap' && activeTab !== 'crm' && (
+        {activeTab !== 'mondial' && activeTab !== 'legal' && activeTab !== 'analytics' && activeTab !== 'transparency' && activeTab !== 'projects' && activeTab !== 'sitemap' && activeTab !== 'crm' && (
           <div className="lg:col-span-12 xl:col-span-4 p-6 bg-slate-50/70 border-t xl:border-t-0 border-slate-100 flex flex-col justify-between min-h-[500px]">
           
           {/* RENDER DETTAGLIO CITTADINO */}
@@ -2103,14 +2133,14 @@ export default function AdminDashboard() {
                       <div>
                         <div className="text-[10px] text-amber-200/90 uppercase tracking-wider font-semibold">Circuito Solidale Mondial</div>
                         <div className="text-xl font-mono font-black text-amber-300">
-                          {(selectedCitizen.mondialBalance !== undefined && selectedCitizen.mondialBalance !== null ? Number(selectedCitizen.mondialBalance) : 5000).toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ
+                          {(selectedCitizen.mondialBalance !== undefined && selectedCitizen.mondialBalance !== null ? Number(selectedCitizen.mondialBalance) : mondialInitialBalance).toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ
                         </div>
                       </div>
                     </div>
                     <div className="text-right">
                       <div className="text-[10px] text-slate-300">Inviti Riconosciuti</div>
                       <div className="text-xs font-mono font-bold text-emerald-400">
-                        {selectedCitizen.mondialReferralCount || 0} / 50
+                        {selectedCitizen.mondialReferralCount || 0} / {mondialReferralTarget}
                       </div>
                     </div>
                   </div>

@@ -4,6 +4,9 @@ import {
   BarterCategory,
   ListingStatus,
   ListingType,
+  MondialAdminDashboardData,
+  MondialAdminWalletSummary,
+  MondialConfig,
   MondialListing,
   MondialTransaction,
   MondialWallet,
@@ -16,12 +19,19 @@ export type {
   BarterCategory,
   ListingStatus,
   ListingType,
+  MondialAdminDashboardData,
+  MondialAdminWalletSummary,
+  MondialConfig,
   MondialListing,
   MondialTransaction,
   MondialWallet,
   PublicLedgerEntry,
   ReferredCitizenDetail
 };
+
+export const DEFAULT_MONDIAL_INITIAL_BALANCE = 10000;
+export const DEFAULT_MONDIAL_REFERRAL_BONUS = 5000;
+export const DEFAULT_MONDIAL_REFERRAL_TARGET = 50;
 
 const MAX_PIN_ATTEMPTS = 5;
 const PIN_LOCK_MINUTES = 15;
@@ -152,7 +162,7 @@ export async function ensureMondialTables(dbPool: any): Promise<void> {
         id SERIAL PRIMARY KEY,
         citizen_id INT UNIQUE,
         citizen_code TEXT NOT NULL UNIQUE,
-        balance NUMERIC(14,2) DEFAULT 5000.00,
+        balance NUMERIC(14,2) DEFAULT 10000.00,
         pin_hash TEXT,
         pin_salt TEXT,
         pin_failed_attempts INT DEFAULT 0,
@@ -162,10 +172,23 @@ export async function ensureMondialTables(dbPool: any): Promise<void> {
         created_at TIMESTAMPTZ DEFAULT NOW(),
         updated_at TIMESTAMPTZ DEFAULT NOW()
       );
+      ALTER TABLE nws_mondial_wallets ALTER COLUMN balance SET DEFAULT 10000.00;
       ALTER TABLE nws_mondial_wallets ADD COLUMN IF NOT EXISTS pin_salt TEXT;
       ALTER TABLE nws_mondial_wallets ADD COLUMN IF NOT EXISTS pin_failed_attempts INT DEFAULT 0;
       ALTER TABLE nws_mondial_wallets ADD COLUMN IF NOT EXISTS pin_locked_until TIMESTAMPTZ;
       CREATE INDEX IF NOT EXISTS idx_mondial_wallets_code ON nws_mondial_wallets(LOWER(citizen_code));
+
+      CREATE TABLE IF NOT EXISTS nws_mondial_settings (
+        setting_key VARCHAR(64) PRIMARY KEY,
+        setting_value TEXT NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      INSERT INTO nws_mondial_settings (setting_key, setting_value)
+      VALUES
+        ('initial_balance', '10000.00'),
+        ('referral_bonus_amount', '5000.00'),
+        ('referral_target_count', '50')
+      ON CONFLICT (setting_key) DO NOTHING;
 
       CREATE TABLE IF NOT EXISTS nws_mondial_transactions (
         id SERIAL PRIMARY KEY,
@@ -239,6 +262,83 @@ export async function ensureMondialTables(dbPool: any): Promise<void> {
   }
 }
 
+export async function getMondialConfig(dbPool: any): Promise<MondialConfig> {
+  requireDb(dbPool);
+  const res = await dbPool.query(
+    `SELECT setting_key, setting_value, updated_at FROM nws_mondial_settings`
+  );
+  const map: Record<string, string> = {};
+  let latestUpdated: string | null = null;
+  for (const row of res.rows) {
+    map[row.setting_key] = row.setting_value;
+    if (row.updated_at && (!latestUpdated || new Date(row.updated_at) > new Date(latestUpdated))) {
+      latestUpdated = row.updated_at;
+    }
+  }
+  const initialBalance = Number(map.initial_balance);
+  const referralBonus = Number(map.referral_bonus_amount);
+  const referralTarget = parseInt(map.referral_target_count || '', 10);
+
+  return {
+    initial_balance: Number.isFinite(initialBalance) && initialBalance >= 0 ? initialBalance : DEFAULT_MONDIAL_INITIAL_BALANCE,
+    referral_bonus_amount: Number.isFinite(referralBonus) && referralBonus >= 0 ? referralBonus : DEFAULT_MONDIAL_REFERRAL_BONUS,
+    referral_target_count: Number.isFinite(referralTarget) && referralTarget >= 1 ? referralTarget : DEFAULT_MONDIAL_REFERRAL_TARGET,
+    updated_at: latestUpdated
+  };
+}
+
+export async function updateMondialConfig(
+  dbPool: any,
+  updates: {
+    initial_balance?: number;
+    referral_bonus_amount?: number;
+    referral_target_count?: number;
+  }
+): Promise<MondialConfig> {
+  requireDb(dbPool);
+
+  if (updates.initial_balance !== undefined) {
+    const val = Math.round(Number(updates.initial_balance) * 100) / 100;
+    if (!Number.isFinite(val) || val < 0 || val > 10000000) {
+      throw new Error('La dotazione iniziale deve essere compresa tra 0 e 10.000.000 Ɱ.');
+    }
+    await dbPool.query(
+      `INSERT INTO nws_mondial_settings (setting_key, setting_value, updated_at)
+       VALUES ('initial_balance', $1, NOW())
+       ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()`,
+      [val.toFixed(2)]
+    );
+  }
+
+  if (updates.referral_bonus_amount !== undefined) {
+    const val = Math.round(Number(updates.referral_bonus_amount) * 100) / 100;
+    if (!Number.isFinite(val) || val < 0 || val > 10000000) {
+      throw new Error('Il bonus segnalazioni deve essere compreso tra 0 e 10.000.000 Ɱ.');
+    }
+    await dbPool.query(
+      `INSERT INTO nws_mondial_settings (setting_key, setting_value, updated_at)
+       VALUES ('referral_bonus_amount', $1, NOW())
+       ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()`,
+      [val.toFixed(2)]
+    );
+  }
+
+  if (updates.referral_target_count !== undefined) {
+    const target = Math.floor(Number(updates.referral_target_count));
+    if (!Number.isFinite(target) || target < 1 || target > 10000) {
+      throw new Error('La soglia inviti deve essere compresa tra 1 e 10.000.');
+    }
+    await dbPool.query(
+      `INSERT INTO nws_mondial_settings (setting_key, setting_value, updated_at)
+       VALUES ('referral_target_count', $1, NOW())
+       ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()`,
+      [String(target)]
+    );
+  }
+
+  return await getMondialConfig(dbPool);
+}
+
 /**
  * Registra un tentativo PIN errato al di fuori della transazione di pagamento per persistenza su rollback
  */
@@ -278,7 +378,7 @@ function assertNotPinLocked(walletRow: any) {
 }
 
 /**
- * Ottiene o crea il portafoglio Mondial per il cittadino approvato con credito iniziale di 5.000 Ɱ
+ * Ottiene o crea il portafoglio Mondial per il cittadino approvato usando la dotazione iniziale configurata
  */
 export async function getOrCreateWallet(
   dbPool: any,
@@ -287,6 +387,7 @@ export async function getOrCreateWallet(
   citizenName: string
 ): Promise<{ wallet: MondialWallet; transactions: MondialTransaction[] }> {
   requireDb(dbPool);
+  const config = await getMondialConfig(dbPool);
   const normCode = (citizenCode || `NWS-CIT-${citizenId}`).trim().toUpperCase();
 
   const res = await dbPool.query(
@@ -311,10 +412,10 @@ export async function getOrCreateWallet(
   } else {
     const ins = await dbPool.query(
       `INSERT INTO nws_mondial_wallets (citizen_id, citizen_code, balance, referral_count, referral_bonus_awarded)
-       VALUES ($1, $2, 5000.00, 0, FALSE)
+       VALUES ($1, $2, $3, 0, FALSE)
        ON CONFLICT (citizen_code) DO UPDATE SET citizen_id = COALESCE(nws_mondial_wallets.citizen_id, EXCLUDED.citizen_id)
        RETURNING *`,
-      [citizenId, normCode]
+      [citizenId, normCode, config.initial_balance]
     );
     walletData = ins.rows[0];
 
@@ -322,13 +423,13 @@ export async function getOrCreateWallet(
     await dbPool.query(
       `INSERT INTO nws_mondial_transactions 
        (tx_hash, sender_citizen_id, sender_code, sender_name, receiver_citizen_id, receiver_code, receiver_name, amount, category, description, status)
-       VALUES ($1, NULL, 'NWS-SISTEMA', 'Anagrafe Centrale NWS', $2, $3, $4, 5000.00, 'Aiuto Reciproco', 'Accredito di benvenuto istituzionale per la partecipazione al baratto solidale', 'completed')
+       VALUES ($1, NULL, 'NWS-SISTEMA', 'Anagrafe Centrale NWS', $2, $3, $4, $5, 'Aiuto Reciproco', 'Accredito di benvenuto istituzionale per la partecipazione al baratto solidale', 'completed')
        ON CONFLICT (tx_hash) DO NOTHING`,
-      [initialTxHash, citizenId, walletData.citizen_code || normCode, citizenName || 'Cittadino Sovrano']
+      [initialTxHash, citizenId, walletData.citizen_code || normCode, citizenName || 'Cittadino Sovrano', config.initial_balance]
     );
   }
 
-  // Verifica referrals approvati per bonus 50 iscritti
+  // Verifica referrals approvati per bonus inviti
   const refCountRes = await dbPool.query(
     `SELECT COUNT(*) as count
      FROM nws_citizen_referrals r
@@ -338,22 +439,29 @@ export async function getOrCreateWallet(
   );
   const actualRefCount = parseInt(refCountRes.rows[0]?.count || '0', 10);
 
-  if (actualRefCount >= 50 && !walletData.referral_bonus_awarded) {
+  if (actualRefCount >= config.referral_target_count && !walletData.referral_bonus_awarded) {
     const bonusTxHash = `TX-Ɱ-BONUS-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
     const updated = await dbPool.query(
       `UPDATE nws_mondial_wallets
-       SET balance = balance + 5000.00, referral_count = $1, referral_bonus_awarded = TRUE, updated_at = NOW()
-       WHERE id = $2 AND referral_bonus_awarded = FALSE
+       SET balance = balance + $1, referral_count = $2, referral_bonus_awarded = TRUE, updated_at = NOW()
+       WHERE id = $3 AND referral_bonus_awarded = FALSE
        RETURNING *`,
-      [actualRefCount, walletData.id]
+      [config.referral_bonus_amount, actualRefCount, walletData.id]
     );
     if (updated.rows.length > 0) {
       walletData = updated.rows[0];
       await dbPool.query(
         `INSERT INTO nws_mondial_transactions 
          (tx_hash, sender_citizen_id, sender_code, sender_name, receiver_citizen_id, receiver_code, receiver_name, amount, category, description, status)
-         VALUES ($1, NULL, 'NWS-SISTEMA', 'Comunità Solidale NWS', $2, $3, $4, 5000.00, 'Aiuto Reciproco', 'Premio Solidale per aver favorito l''adesione di oltre 50 cittadini sovrani', 'completed')`,
-        [bonusTxHash, citizenId, walletData.citizen_code || normCode, citizenName || 'Cittadino Sovrano']
+         VALUES ($1, NULL, 'NWS-SISTEMA', 'Comunità Solidale NWS', $2, $3, $4, $5, 'Aiuto Reciproco', $6, 'completed')`,
+        [
+          bonusTxHash,
+          citizenId,
+          walletData.citizen_code || normCode,
+          citizenName || 'Cittadino Sovrano',
+          config.referral_bonus_amount,
+          `Premio Solidale per aver favorito l'adesione di almeno ${config.referral_target_count} cittadini sovrani`
+        ]
       );
     }
   } else if (actualRefCount !== walletData.referral_count) {
@@ -639,17 +747,18 @@ async function executeAtomicSettlement(
     );
 
     if (rRes.rows.length === 0) {
+      const config = await getMondialConfig(dbPool);
       await client.query(
         `INSERT INTO nws_mondial_wallets (citizen_id, citizen_code, balance, referral_count)
          VALUES ($1, $2, $3, 0)`,
-        [receiverCitizenId, canonicalReceiverCode, 5000.00 + effectiveAmount]
+        [receiverCitizenId, canonicalReceiverCode, config.initial_balance + effectiveAmount]
       );
       const initHash = `TX-Ɱ-INIT-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
       await client.query(
         `INSERT INTO nws_mondial_transactions
          (tx_hash, sender_citizen_id, sender_code, sender_name, receiver_citizen_id, receiver_code, receiver_name, amount, category, description, status)
-         VALUES ($1, NULL, 'NWS-SISTEMA', 'Anagrafe Centrale NWS', $2, $3, $4, 5000.00, 'Aiuto Reciproco', 'Accredito di benvenuto istituzionale per la partecipazione al baratto solidale', 'completed')`,
-        [initHash, receiverCitizenId, canonicalReceiverCode, receiverName]
+         VALUES ($1, NULL, 'NWS-SISTEMA', 'Anagrafe Centrale NWS', $2, $3, $4, $5, 'Aiuto Reciproco', 'Accredito di benvenuto istituzionale per la partecipazione al baratto solidale', 'completed')`,
+        [initHash, receiverCitizenId, canonicalReceiverCode, receiverName, config.initial_balance]
       );
     } else {
       await client.query(
@@ -1048,6 +1157,8 @@ export async function registerReferral(
     return { success: false, referralCount: 0, bonusEarned: false };
   }
 
+  const config = await getMondialConfig(dbPool);
+
   await dbPool.query(
     `INSERT INTO nws_citizen_referrals (referrer_citizen_id, referred_citizen_id)
      VALUES ($1, $2)
@@ -1062,7 +1173,7 @@ export async function registerReferral(
   const newCount = parseInt(cntRes.rows[0]?.count || '0', 10);
 
   let bonusEarned = false;
-  if (newCount >= 50) {
+  if (newCount >= config.referral_target_count) {
     const wRes = await dbPool.query(
       `SELECT id, citizen_code, referral_bonus_awarded FROM nws_mondial_wallets WHERE citizen_id = $1`,
       [referrerCitizenId]
@@ -1070,10 +1181,10 @@ export async function registerReferral(
     if (wRes.rows.length > 0 && !wRes.rows[0].referral_bonus_awarded) {
       const upd = await dbPool.query(
         `UPDATE nws_mondial_wallets 
-         SET balance = balance + 5000.00, referral_count = $1, referral_bonus_awarded = TRUE, updated_at = NOW()
-         WHERE citizen_id = $2 AND referral_bonus_awarded = FALSE
+         SET balance = balance + $1, referral_count = $2, referral_bonus_awarded = TRUE, updated_at = NOW()
+         WHERE citizen_id = $3 AND referral_bonus_awarded = FALSE
          RETURNING citizen_code`,
-        [newCount, referrerCitizenId]
+        [config.referral_bonus_amount, newCount, referrerCitizenId]
       );
       if (upd.rows.length > 0) {
         bonusEarned = true;
@@ -1081,8 +1192,14 @@ export async function registerReferral(
         await dbPool.query(
           `INSERT INTO nws_mondial_transactions 
            (tx_hash, sender_citizen_id, sender_code, sender_name, receiver_citizen_id, receiver_code, receiver_name, amount, category, description, status)
-           VALUES ($1, NULL, 'NWS-SISTEMA', 'Comunità Solidale NWS', $2, $3, 'Cittadino Segnalatore', 5000.00, 'Aiuto Reciproco', 'Premio Solidale per aver favorito l''adesione di oltre 50 cittadini sovrani', 'completed')`,
-          [bonusTxHash, referrerCitizenId, upd.rows[0].citizen_code]
+           VALUES ($1, NULL, 'NWS-SISTEMA', 'Comunità Solidale NWS', $2, $3, 'Cittadino Segnalatore', $4, 'Aiuto Reciproco', $5, 'completed')`,
+          [
+            bonusTxHash,
+            referrerCitizenId,
+            upd.rows[0].citizen_code,
+            config.referral_bonus_amount,
+            `Premio Solidale per aver favorito l'adesione di almeno ${config.referral_target_count} cittadini sovrani`
+          ]
         );
       }
     } else {
@@ -1110,11 +1227,13 @@ export async function getReferralDetails(
 ): Promise<{
   totalCount: number;
   target: number;
+  bonusAmount: number;
   bonusAwarded: boolean;
   referredCitizens: ReferredCitizenDetail[];
 }> {
   requireDb(dbPool);
-  const target = 50;
+  const config = await getMondialConfig(dbPool);
+  const target = config.referral_target_count;
 
   const wRes = await dbPool.query(
     `SELECT referral_count, referral_bonus_awarded FROM nws_mondial_wallets WHERE citizen_id = $1`,
@@ -1147,7 +1266,253 @@ export async function getReferralDetails(
   return {
     totalCount: list.length,
     target,
+    bonusAmount: config.referral_bonus_amount,
     bonusAwarded,
     referredCitizens: list
   };
+}
+
+/**
+ * Aggrega i dati per la Dashboard Amministrativa dedicata al circuito Mondial
+ */
+export async function getMondialAdminDashboard(dbPool: any): Promise<MondialAdminDashboardData> {
+  requireDb(dbPool);
+  const settings = await getMondialConfig(dbPool);
+
+  const [walletStatsRes, approvedRes, txStatsRes, listingsStatsRes, walletsRes, recentTxRes] = await Promise.all([
+    dbPool.query(`
+      SELECT COUNT(*)::int AS total_wallets,
+             COALESCE(SUM(balance), 0)::numeric AS total_supply
+      FROM nws_mondial_wallets
+    `),
+    dbPool.query(`
+      SELECT COUNT(*)::int AS approved_count
+      FROM citizens
+      WHERE status = 'approved'
+    `),
+    dbPool.query(`
+      SELECT COUNT(*)::int AS p2p_count,
+             COALESCE(SUM(amount), 0)::numeric AS p2p_volume
+      FROM nws_mondial_transactions
+      WHERE status = 'completed' AND sender_code <> 'NWS-SISTEMA'
+    `),
+    dbPool.query(`
+      SELECT
+        COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0)::int AS active_count,
+        COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0)::int AS completed_count
+      FROM nws_mondial_listings
+    `),
+    dbPool.query(`
+      SELECT
+        w.id,
+        COALESCE(w.citizen_id, c.id) AS citizen_id,
+        w.citizen_code,
+        COALESCE(NULLIF(TRIM(CONCAT(COALESCE(c."firstName", ''), ' ', COALESCE(c.surname, ''))), ''), c.username, 'Cittadino Sovrano') AS citizen_name,
+        c.email,
+        COALESCE(c.status, 'approved') AS status,
+        w.balance,
+        (w.pin_hash IS NOT NULL) AS has_pin,
+        COALESCE(w.referral_count, 0)::int AS referral_count,
+        COALESCE(w.referral_bonus_awarded, FALSE) AS referral_bonus_awarded,
+        w.created_at,
+        w.updated_at
+      FROM nws_mondial_wallets w
+      LEFT JOIN citizens c ON (c.id = w.citizen_id OR UPPER(c."citizenCode") = UPPER(w.citizen_code))
+      ORDER BY w.balance DESC, w.updated_at DESC
+      LIMIT 250
+    `),
+    dbPool.query(`
+      SELECT *
+      FROM nws_mondial_transactions
+      ORDER BY created_at DESC
+      LIMIT 40
+    `)
+  ]);
+
+  const totalWallets = Number(walletStatsRes.rows[0]?.total_wallets || 0);
+  const approvedCount = Number(approvedRes.rows[0]?.approved_count || 0);
+
+  return {
+    settings,
+    stats: {
+      total_wallets: totalWallets,
+      total_supply: parseFloat(walletStatsRes.rows[0]?.total_supply || '0'),
+      approved_citizens_count: approvedCount,
+      uninitialized_citizens_count: Math.max(0, approvedCount - totalWallets),
+      p2p_transactions_count: Number(txStatsRes.rows[0]?.p2p_count || 0),
+      p2p_volume: parseFloat(txStatsRes.rows[0]?.p2p_volume || '0'),
+      active_listings_count: Number(listingsStatsRes.rows[0]?.active_count || 0),
+      completed_listings_count: Number(listingsStatsRes.rows[0]?.completed_count || 0)
+    },
+    wallets: walletsRes.rows.map((r: any) => ({
+      id: Number(r.id),
+      citizen_id: Number(r.citizen_id || 0),
+      citizen_code: String(r.citizen_code || '').toUpperCase(),
+      citizen_name: r.citizen_name || 'Cittadino Sovrano',
+      email: r.email || null,
+      status: r.status || 'approved',
+      balance: parseFloat(r.balance || '0'),
+      has_pin: Boolean(r.has_pin),
+      referral_count: Number(r.referral_count || 0),
+      referral_bonus_awarded: Boolean(r.referral_bonus_awarded),
+      created_at: r.created_at,
+      updated_at: r.updated_at
+    })),
+    recent_transactions: recentTxRes.rows.map(mapTransactionRow)
+  };
+}
+
+/**
+ * Rettifica amministrativa tracciata su un singolo portafoglio cittadino
+ */
+export async function adjustCitizenWalletBalance(
+  dbPool: any,
+  params: { citizenId: number; deltaAmount: number; reason: string }
+): Promise<{ success: boolean; newBalance: number; transaction: MondialTransaction }> {
+  requireDb(dbPool);
+  const delta = Math.round(Number(params.deltaAmount) * 100) / 100;
+  const reason = (params.reason || '').trim().slice(0, 240);
+  if (!Number.isFinite(delta) || delta === 0 || Math.abs(delta) > 1000000) {
+    throw new Error('Importo rettifica non valido (deve essere diverso da 0 e max 1.000.000 Ɱ).');
+  }
+  if (reason.length < 3) {
+    throw new Error('Inserire una causale amministrativa (almeno 3 caratteri).');
+  }
+
+  const citRes = await dbPool.query(
+    `SELECT id, "citizenCode", "firstName", surname, username, status FROM citizens WHERE id = $1 LIMIT 1`,
+    [params.citizenId]
+  );
+  if (citRes.rows.length === 0) {
+    throw new Error('Cittadino non trovato.');
+  }
+  const cit = citRes.rows[0];
+  const code = String(cit.citizenCode || cit.username || `NWS-CIT-${cit.id}`).trim().toUpperCase();
+  const name = `${cit.firstName || ''} ${cit.surname || ''}`.trim() || cit.username || 'Cittadino Sovrano';
+
+  await getOrCreateWallet(dbPool, Number(cit.id), code, name);
+
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+    const updRes = await client.query(
+      `UPDATE nws_mondial_wallets
+       SET balance = balance + $1, updated_at = NOW()
+       WHERE citizen_id = $2 AND balance + $1 >= 0
+       RETURNING balance`,
+      [delta, Number(cit.id)]
+    );
+    if (updRes.rows.length === 0) {
+      throw new Error('Saldo insufficiente per eseguire la rettifica in negativo.');
+    }
+
+    const txHash = `TX-Ɱ-ADMIN-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+    const isCredit = delta > 0;
+    const insTx = await client.query(
+      `INSERT INTO nws_mondial_transactions
+       (tx_hash, sender_citizen_id, sender_code, sender_name, receiver_citizen_id, receiver_code, receiver_name, amount, category, description, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'Aiuto Reciproco', $9, 'completed')
+       RETURNING *`,
+      [
+        txHash,
+        isCredit ? null : Number(cit.id),
+        isCredit ? 'NWS-SISTEMA' : code,
+        isCredit ? 'Tesoreria Centrale NWS' : name,
+        isCredit ? Number(cit.id) : null,
+        isCredit ? code : 'NWS-SISTEMA',
+        isCredit ? name : 'Tesoreria Centrale NWS',
+        Math.abs(delta),
+        `Rettifica Amministrativa: ${reason}`
+      ]
+    );
+    await client.query('COMMIT');
+    return {
+      success: true,
+      newBalance: parseFloat(updRes.rows[0].balance),
+      transaction: mapTransactionRow(insTx.rows[0])
+    };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Allinea in modo idempotente i portafogli già creati con una dotazione iniziale inferiore
+ * accreditando solo la differenza rispetto alla dotazione iniziale configurata (es. 10.000 Ɱ)
+ */
+export async function syncWalletsToInitialEndowment(dbPool: any): Promise<{
+  success: boolean;
+  targetInitialBalance: number;
+  walletsUpdated: number;
+  totalCredited: number;
+}> {
+  requireDb(dbPool);
+  const config = await getMondialConfig(dbPool);
+  const target = config.initial_balance;
+
+  const client = await dbPool.connect();
+  let walletsUpdated = 0;
+  let totalCredited = 0;
+
+  try {
+    await client.query('BEGIN');
+    const walletsRes = await client.query(`
+      SELECT
+        w.id,
+        w.citizen_id,
+        w.citizen_code,
+        COALESCE(
+          (SELECT SUM(t.amount)
+           FROM nws_mondial_transactions t
+           WHERE t.sender_code = 'NWS-SISTEMA'
+             AND (t.receiver_citizen_id = w.citizen_id OR UPPER(t.receiver_code) = UPPER(w.citizen_code))
+             AND (t.tx_hash LIKE 'TX-Ɱ-INIT-%' OR t.description ILIKE 'Adeguamento dotazione iniziale%')),
+          0
+        )::numeric AS granted_initial
+      FROM nws_mondial_wallets w
+      FOR UPDATE OF w
+    `);
+
+    for (const w of walletsRes.rows) {
+      const granted = parseFloat(w.granted_initial || '0');
+      const diff = Math.round((target - granted) * 100) / 100;
+      if (diff > 0) {
+        await client.query(
+          `UPDATE nws_mondial_wallets SET balance = balance + $1, updated_at = NOW() WHERE id = $2`,
+          [diff, w.id]
+        );
+        const txHash = `TX-Ɱ-INIT-SYNC-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
+        await client.query(
+          `INSERT INTO nws_mondial_transactions
+           (tx_hash, sender_citizen_id, sender_code, sender_name, receiver_citizen_id, receiver_code, receiver_name, amount, category, description, status)
+           VALUES ($1, NULL, 'NWS-SISTEMA', 'Anagrafe Centrale NWS', $2, $3, 'Cittadino Sovrano', $4, 'Aiuto Reciproco', $5, 'completed')`,
+          [
+            txHash,
+            w.citizen_id,
+            String(w.citizen_code || '').toUpperCase(),
+            diff,
+            `Adeguamento dotazione iniziale a ${target.toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ`
+          ]
+        );
+        walletsUpdated += 1;
+        totalCredited = Math.round((totalCredited + diff) * 100) / 100;
+      }
+    }
+
+    await client.query('COMMIT');
+    return {
+      success: true,
+      targetInitialBalance: target,
+      walletsUpdated,
+      totalCredited
+    };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }

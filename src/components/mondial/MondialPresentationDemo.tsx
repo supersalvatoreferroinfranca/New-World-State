@@ -22,7 +22,8 @@ import {
   LogOut,
   Clock
 } from 'lucide-react';
-import { BARTER_CATEGORIES, BarterCategory } from '../../types/mondial';
+import { BARTER_CATEGORIES, BarterCategory, MondialConfig } from '../../types/mondial';
+import { safeFetch } from '../../services/api';
 
 interface PublicLedgerItem {
   tx_hash: string;
@@ -94,7 +95,12 @@ export default function MondialPresentationDemo({
   onLogout,
   onGoToRegister
 }: MondialPresentationDemoProps) {
-  const [demoBalance, setDemoBalance] = useState<number>(5000);
+  const [mondialConfig, setMondialConfig] = useState<MondialConfig>({
+    initial_balance: 10000,
+    referral_bonus_amount: 5000,
+    referral_target_count: 50
+  });
+  const [demoBalance, setDemoBalance] = useState<number>(10000);
   const [demoMode, setDemoMode] = useState<'pay' | 'receive'>('pay');
   const [demoStep, setDemoStep] = useState<'idle' | 'scanned' | 'pin_prompt' | 'completed'>('idle');
   const [demoCounterparty, setDemoCounterparty] = useState<string>('Bottega Agricola Solidale (NWS-DEMO-AGR1)');
@@ -108,7 +114,7 @@ export default function MondialPresentationDemo({
       id: 'TX-DEMO-INIT',
       type: 'received',
       counterparty: 'Anagrafe Centrale NWS (Credito Benvenuto)',
-      amount: 5000,
+      amount: 10000,
       category: 'Aiuto Reciproco',
       description: 'Credito solidale immediato di ingresso al circuito',
       time: 'Iniziale'
@@ -118,6 +124,34 @@ export default function MondialPresentationDemo({
   const [demoQrUrl, setDemoQrUrl] = useState<string>('');
   const [receiveDemoAmount, setReceiveDemoAmount] = useState<string>('50');
   const [receiveDemoDesc, setReceiveDemoDesc] = useState<string>('Lezione di lingua italiana / Consulenza');
+
+  useEffect(() => {
+    let active = true;
+    safeFetch('/api/mondial/config')
+      .then((res) => res.json())
+      .then((data) => {
+        if (!active || !data?.success || !data?.config) return;
+        const initBal = Number(data.config.initial_balance) || 10000;
+        const refBonus = Number(data.config.referral_bonus_amount) || 5000;
+        const refTarget = Number(data.config.referral_target_count) || 50;
+        setMondialConfig({
+          initial_balance: initBal,
+          referral_bonus_amount: refBonus,
+          referral_target_count: refTarget,
+          updated_at: data.config.updated_at || null
+        });
+        setDemoBalance((prev) => (prev === 10000 ? initBal : prev));
+        setDemoHistory((prev) =>
+          prev.length === 1 && prev[0].id === 'TX-DEMO-INIT'
+            ? [{ ...prev[0], amount: initBal }]
+            : prev
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const payload = JSON.stringify({
@@ -193,7 +227,7 @@ export default function MondialPresentationDemo({
   };
 
   const resetDemo = () => {
-    setDemoBalance(5000);
+    setDemoBalance(mondialConfig.initial_balance);
     setDemoStep('idle');
     setDemoNotification(null);
     setDemoHistory([
@@ -201,7 +235,7 @@ export default function MondialPresentationDemo({
         id: 'TX-DEMO-INIT',
         type: 'received',
         counterparty: 'Anagrafe Centrale NWS (Credito Benvenuto)',
-        amount: 5000,
+        amount: mondialConfig.initial_balance,
         category: 'Aiuto Reciproco',
         description: 'Credito solidale immediato di ingresso al circuito',
         time: 'Iniziale'
@@ -235,15 +269,19 @@ export default function MondialPresentationDemo({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                 <div className="bg-white/10 border border-white/15 rounded-2xl p-3.5 backdrop-blur-xs">
-                  <div className="text-amber-300 font-mono font-black text-xl">5.000,00 Ɱ</div>
+                  <div className="text-amber-300 font-mono font-black text-xl">
+                    {mondialConfig.initial_balance.toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ
+                  </div>
                   <div className="text-xs text-slate-200 mt-0.5">
                     Credito immediato di benvenuto assegnato all&apos;approvazione della cittadinanza
                   </div>
                 </div>
                 <div className="bg-white/10 border border-white/15 rounded-2xl p-3.5 backdrop-blur-xs">
-                  <div className="text-emerald-300 font-mono font-black text-xl">+5.000,00 Ɱ</div>
+                  <div className="text-emerald-300 font-mono font-black text-xl">
+                    +{mondialConfig.referral_bonus_amount.toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ
+                  </div>
                   <div className="text-xs text-slate-200 mt-0.5">
-                    Ulteriore accredito solidale quando favorisci l&apos;iscrizione di 50 nuovi cittadini
+                    Ulteriore accredito solidale quando favorisci l&apos;iscrizione di {mondialConfig.referral_target_count} nuovi cittadini
                   </div>
                 </div>
               </div>
@@ -319,7 +357,7 @@ export default function MondialPresentationDemo({
                         className="w-full min-h-[46px] px-5 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
                       >
                         <UserPlus className="w-4 h-4" />
-                        <span>Iscriviti Gratis e Ricevi 5.000 Ɱ</span>
+                        <span>Iscriviti Gratis e Ricevi {mondialConfig.initial_balance.toLocaleString('it-IT')} Ɱ</span>
                       </button>
                     )}
                   </div>
@@ -360,9 +398,9 @@ export default function MondialPresentationDemo({
               <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center font-bold">
                 <ShieldCheck className="w-5 h-5" />
               </div>
-              <h3 className="font-bold text-sm text-[#0a1c3e]">1. Cittadinanza &amp; 5.000 Ɱ</h3>
+              <h3 className="font-bold text-sm text-[#0a1c3e]">1. Cittadinanza &amp; {mondialConfig.initial_balance.toLocaleString('it-IT')} Ɱ</h3>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Al momento dell&apos;approvazione nell&apos;Anagrafe Sovrana, il tuo portafoglio viene attivato automaticamente con 5.000 Ɱ di credito solidale.
+                Al momento dell&apos;approvazione nell&apos;Anagrafe Sovrana, il tuo portafoglio viene attivato automaticamente con {mondialConfig.initial_balance.toLocaleString('it-IT')} Ɱ di credito solidale.
               </p>
             </div>
 
@@ -390,9 +428,9 @@ export default function MondialPresentationDemo({
               <div className="w-10 h-10 rounded-xl bg-slate-100 text-[#0a1c3e] flex items-center justify-center font-bold">
                 <Users className="w-5 h-5" />
               </div>
-              <h3 className="font-bold text-sm text-[#0a1c3e]">4. Invita 50 Cittadini</h3>
+              <h3 className="font-bold text-sm text-[#0a1c3e]">4. Invita {mondialConfig.referral_target_count} Cittadini</h3>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Condividendo il tuo link personale, quando 50 persone si iscrivono grazie a te ricevi altri 5.000 Ɱ e controlli i tuoi invitati in area privata.
+                Condividendo il tuo link personale, quando {mondialConfig.referral_target_count} persone si iscrivono grazie a te ricevi altri {mondialConfig.referral_bonus_amount.toLocaleString('it-IT')} Ɱ e controlli i tuoi invitati in area privata.
               </p>
             </div>
           </div>
@@ -680,7 +718,7 @@ export default function MondialPresentationDemo({
 
               <div className="pt-3 border-t border-slate-200 text-center space-y-2">
                 <p className="text-[11px] text-slate-500">
-                  Pronto a partecipare al circuito reale con <strong>5.000 Ɱ</strong> di benvenuto?
+                  Pronto a partecipare al circuito reale con <strong>{mondialConfig.initial_balance.toLocaleString('it-IT')} Ɱ</strong> di benvenuto?
                 </p>
                 {onGoToRegister && !citizen && (
                   <button

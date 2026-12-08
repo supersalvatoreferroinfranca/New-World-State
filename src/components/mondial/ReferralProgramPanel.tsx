@@ -34,6 +34,9 @@ interface ReferralProgramPanelProps {
   sessionToken?: string | null;
   walletReferralCount?: number;
   walletBonusAwarded?: boolean;
+  initialBalance?: number;
+  bonusAmount?: number;
+  targetCount?: number;
   onGoToRegister?: () => void;
   compact?: boolean;
 }
@@ -43,11 +46,14 @@ export default function ReferralProgramPanel({
   sessionToken = null,
   walletReferralCount = 0,
   walletBonusAwarded = false,
+  initialBalance = 10000,
+  bonusAmount = 5000,
+  targetCount = 50,
   onGoToRegister,
   compact = false
 }: ReferralProgramPanelProps) {
   const [totalCount, setTotalCount] = useState<number>(walletReferralCount);
-  const [target, setTarget] = useState<number>(50);
+  const [target, setTarget] = useState<number>(targetCount);
   const [bonusAwarded, setBonusAwarded] = useState<boolean>(walletBonusAwarded);
   const [referredCitizens, setReferredCitizens] = useState<ReferredCitizenDetail[]>([]);
   const [isLoadingRefs, setIsLoadingRefs] = useState<boolean>(false);
@@ -59,6 +65,9 @@ export default function ReferralProgramPanel({
   const [copiedMsg, setCopiedMsg] = useState<boolean>(false);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
 
+  const formattedInitial = initialBalance.toLocaleString('it-IT');
+  const formattedBonus = bonusAmount.toLocaleString('it-IT');
+
   const personalCode = (citizen.citizenCode || citizen.username || `NWS-CIT-${citizen.id}`).trim().toUpperCase();
   const baseOrigin = getPublicCanonicalOrigin();
   const inviteLink = `${baseOrigin}/?tab=register&ref=${encodeURIComponent(personalCode)}`;
@@ -69,16 +78,16 @@ export default function ReferralProgramPanel({
       const greeting = cleanName ? `Ciao ${cleanName},` : 'Ciao!';
 
       if (tone === 'amichevole') {
-        return `${greeting} voglio invitarti ad unirti al New World State e al nostro circuito di Baratto Solidale Mondial (Ɱ).\n\nIscrivendoti gratuitamente tramite questo mio invito personale riceverai il tuo Passaporto Digitale Sovrano e un credito immediato di 5.000 Ɱ da utilizzare per scambiare beni, cibo e servizi con gli altri cittadini.\n\nRegistrati qui (il mio codice invito ${personalCode} verrà abbinato automaticamente):\n${inviteLink}`;
+        return `${greeting} voglio invitarti ad unirti al New World State e al nostro circuito di Baratto Solidale Mondial (Ɱ).\n\nIscrivendoti gratuitamente tramite questo mio invito personale riceverai il tuo Passaporto Digitale Sovrano e un credito immediato di ${formattedInitial} Ɱ da utilizzare per scambiare beni, cibo e servizi con gli altri cittadini.\n\nRegistrati qui (il mio codice invito ${personalCode} verrà abbinato automaticamente):\n${inviteLink}`;
       }
 
       if (tone === 'diretto') {
-        return `${greeting} registrati gratuitamente all'Anagrafe del New World State tramite il mio link diretto per ricevere 5.000 Ɱ di credito solidale immediato:\n${inviteLink}\n\nCodice Segnalatore: ${personalCode}`;
+        return `${greeting} registrati gratuitamente all'Anagrafe del New World State tramite il mio link diretto per ricevere ${formattedInitial} Ɱ di credito solidale immediato:\n${inviteLink}\n\nCodice Segnalatore: ${personalCode}`;
       }
 
-      return `${greeting} ti invito a scoprire il New World State, la comunità digitale globale fondata su sovranità individuale, democrazia diretta e mutuo credito solidale.\n\nCon la cittadinanza gratuita accedi al sistema di baratto equo Mondial (Ɱ) con 5.000 Ɱ di credito di benvenuto per scambiare prodotti e competenze senza commissioni né speculazioni.\n\nUsa questo link ufficiale per completare l'iscrizione a mio nome:\n${inviteLink}\n\nCodice Cittadino Segnalatore: ${personalCode}`;
+      return `${greeting} ti invito a scoprire il New World State, la comunità digitale globale fondata su sovranità individuale, democrazia diretta e mutuo credito solidale.\n\nCon la cittadinanza gratuita accedi al sistema di baratto equo Mondial (Ɱ) con ${formattedInitial} Ɱ di credito di benvenuto per scambiare prodotti e competenze senza commissioni né speculazioni.\n\nUsa questo link ufficiale per completare l'iscrizione a mio nome:\n${inviteLink}\n\nCodice Cittadino Segnalatore: ${personalCode}`;
     },
-    [inviteLink, personalCode]
+    [inviteLink, personalCode, formattedInitial]
   );
 
   useEffect(() => {
@@ -147,7 +156,7 @@ export default function ReferralProgramPanel({
   };
 
   const shareEmail = () => {
-    const subject = encodeURIComponent('Invito al New World State e Circuito Solidale Mondial (5.000 Ɱ inclusi)');
+    const subject = encodeURIComponent(`Invito al New World State e Circuito Solidale Mondial (${formattedInitial} Ɱ inclusi)`);
     const body = encodeURIComponent(customMessage);
     window.open(`mailto:?subject=${subject}&body=${body}`, '_self');
   };
@@ -177,10 +186,10 @@ export default function ReferralProgramPanel({
             </div>
             <div>
               <h2 className="text-lg sm:text-xl font-bold text-[#0a1c3e]">
-                Programma Solidale &amp; Segnalazioni (+5.000 Ɱ)
+                Programma Solidale &amp; Segnalazioni (+{formattedBonus} Ɱ)
               </h2>
               <p className="text-xs text-slate-600 leading-relaxed mt-1 max-w-xl">
-                Condividi il tuo link personale: ogni nuovo cittadino che si iscrive tramite il tuo invito viene abbinato al tuo profilo. Al raggiungimento di <strong>{target} iscritti</strong> ricevi un bonus immediato di <strong>5.000 Ɱ</strong>.
+                Condividi il tuo link personale: ogni nuovo cittadino che si iscrive tramite il tuo invito viene abbinato al tuo profilo. Al raggiungimento di <strong>{target} iscritti</strong> ricevi un bonus immediato di <strong>{formattedBonus} Ɱ</strong>.
               </p>
             </div>
           </div>
@@ -217,8 +226,8 @@ export default function ReferralProgramPanel({
           <div className="flex flex-wrap justify-between items-center gap-2 text-[11px] text-slate-300">
             <span>
               {bonusAwarded
-                ? '✓ Traguardo raggiunto! Bonus +5.000 Ɱ già accreditato nel tuo portafoglio.'
-                : `Mancano ${remaining} segnalazioni al premio extra di +5.000 Ɱ`}
+                ? `✓ Traguardo raggiunto! Bonus +${formattedBonus} Ɱ già accreditato nel tuo portafoglio.`
+                : `Mancano ${remaining} segnalazioni al premio extra di +${formattedBonus} Ɱ`}
             </span>
             <span className="font-mono font-bold text-amber-300">{progressPercent}% completato</span>
           </div>

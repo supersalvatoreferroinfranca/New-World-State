@@ -35,8 +35,14 @@ import {
   deleteCrmTemplate
 } from './src/services/crmBackend.ts';
 import {
+  DEFAULT_MONDIAL_INITIAL_BALANCE,
   ensureMondialTables,
   getOrCreateWallet,
+  getMondialConfig,
+  updateMondialConfig,
+  getMondialAdminDashboard,
+  adjustCitizenWalletBalance,
+  syncWalletsToInitialEndowment,
   setWalletPin,
   executeMondialTransfer,
   getPublicMondialLedger,
@@ -1917,6 +1923,84 @@ async function startServer() {
       }
     });
 
+    // GET /api/mondial/config: Parametri pubblici attuali del circuito Mondial (dotazione iniziale, bonus inviti)
+    apiRouter.get('/mondial/config', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
+      try {
+        await ensureMondialTables(dbPool);
+        const config = await getMondialConfig(dbPool);
+        return res.json({ success: true, config });
+      } catch (err: any) {
+        console.error('[MONDIAL-CONFIG-GET-ERR]', err.message);
+        return res.status(500).json({ success: false, message: err.message });
+      }
+    });
+
+    // GET /api/admin/mondial/dashboard: Dashboard esecutiva amministratore per circuito Mondial
+    apiRouter.get('/admin/mondial/dashboard', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
+      try {
+        await ensureMondialTables(dbPool);
+        const dashboard = await getMondialAdminDashboard(dbPool);
+        return res.json({ success: true, ...dashboard });
+      } catch (err: any) {
+        console.error('[ADMIN-MONDIAL-DASHBOARD-ERR]', err.message);
+        return res.status(500).json({ success: false, message: err.message });
+      }
+    });
+
+    // PUT /api/admin/mondial/settings: Aggiorna la dotazione base iniziale e i parametri bonus Mondial
+    apiRouter.put('/admin/mondial/settings', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
+      try {
+        await ensureMondialTables(dbPool);
+        const { initial_balance, referral_bonus_amount, referral_target_count } = req.body || {};
+        const config = await updateMondialConfig(dbPool, {
+          initial_balance: initial_balance !== undefined ? Number(initial_balance) : undefined,
+          referral_bonus_amount: referral_bonus_amount !== undefined ? Number(referral_bonus_amount) : undefined,
+          referral_target_count: referral_target_count !== undefined ? Number(referral_target_count) : undefined
+        });
+        return res.json({ success: true, config, message: 'Parametri del circuito Mondial aggiornati.' });
+      } catch (err: any) {
+        console.error('[ADMIN-MONDIAL-SETTINGS-ERR]', err.message);
+        return res.status(400).json({ success: false, message: err.message });
+      }
+    });
+
+    // POST /api/admin/mondial/adjust-balance: Rettifica amministrativa tracciata su singolo portafoglio
+    apiRouter.post('/admin/mondial/adjust-balance', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
+      try {
+        await ensureMondialTables(dbPool);
+        const { citizenId, deltaAmount, reason } = req.body || {};
+        if (!citizenId || isNaN(Number(citizenId))) {
+          return res.status(400).json({ success: false, message: 'ID cittadino non valido.' });
+        }
+        const result = await adjustCitizenWalletBalance(dbPool, {
+          citizenId: Number(citizenId),
+          deltaAmount: Number(deltaAmount),
+          reason: String(reason || '')
+        });
+        return res.json(result);
+      } catch (err: any) {
+        console.error('[ADMIN-MONDIAL-ADJUST-ERR]', err.message);
+        return res.status(400).json({ success: false, message: err.message });
+      }
+    });
+
+    // POST /api/admin/mondial/sync-endowment: Adegua in modo idempotente i portafogli esistenti alla nuova dotazione iniziale
+    apiRouter.post('/admin/mondial/sync-endowment', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
+      try {
+        await ensureMondialTables(dbPool);
+        const result = await syncWalletsToInitialEndowment(dbPool);
+        return res.json(result);
+      } catch (err: any) {
+        console.error('[ADMIN-MONDIAL-SYNC-ERR]', err.message);
+        return res.status(500).json({ success: false, message: err.message });
+      }
+    });
+
     apiRouter.get('/branding', async (req, res) => {
       try {
         // Prevent browser/proxy caching of the branding configuration API response
@@ -2818,17 +2902,19 @@ Ufficio dell'Anagrafe Federale del New World State / Federal Civil Registry Depa
       console.log('[API] Processing /api/admin/citizens request - Augmenting with self-healing Aruba URLs & Mondial balances');
       if (dbPool) {
         try {
+          await ensureMondialTables(dbPool);
+          const mondialCfg = await getMondialConfig(dbPool);
           const qRes = await dbPool.query(`
             SELECT c.*, 
-                   COALESCE(w.balance, 5000.00)::numeric as "mondialBalance",
+                   COALESCE(w.balance, $1)::numeric as "mondialBalance",
                    COALESCE(w.referral_count, 0)::int as "mondialReferralCount"
             FROM citizens c
             LEFT JOIN nws_mondial_wallets w ON (w.citizen_id = c.id OR UPPER(w.citizen_code) = UPPER(c."citizenCode"))
             ORDER BY c.id DESC
-          `);
+          `, [mondialCfg.initial_balance]);
           const augmented = qRes.rows.map(row => {
             const cit = getCitizenWithArubaUrls(row);
-            cit.mondialBalance = row.mondialBalance !== undefined && row.mondialBalance !== null ? Number(row.mondialBalance) : 5000;
+            cit.mondialBalance = row.mondialBalance !== undefined && row.mondialBalance !== null ? Number(row.mondialBalance) : mondialCfg.initial_balance;
             cit.mondialReferralCount = row.mondialReferralCount !== undefined && row.mondialReferralCount !== null ? Number(row.mondialReferralCount) : 0;
             return cit;
           });
@@ -2839,7 +2925,7 @@ Ufficio dell'Anagrafe Federale del New World State / Federal Civil Registry Depa
       }
       const augmented = memoryCitizens.map(row => {
         const cit = getCitizenWithArubaUrls(row);
-        cit.mondialBalance = 5000;
+        cit.mondialBalance = DEFAULT_MONDIAL_INITIAL_BALANCE;
         cit.mondialReferralCount = 0;
         return cit;
       });

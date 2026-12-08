@@ -390,8 +390,19 @@ export default function RegisterForm() {
   const addressSectionRef = useRef<HTMLDivElement>(null);
   const [previews, setPreviews] = useState<{ front: string | null, back: string | null, photo: string | null }>({ front: null, back: null, photo: null });
   const [referralCode, setReferralCode] = useState<string>('');
+  const [initialMondialEndowment, setInitialMondialEndowment] = useState<number>(10000);
 
   useEffect(() => {
+    let active = true;
+    fetch('/api/mondial/config')
+      .then((res) => res.json())
+      .then((data) => {
+        if (active && data?.success && data?.config?.initial_balance) {
+          setInitialMondialEndowment(Number(data.config.initial_balance) || 10000);
+        }
+      })
+      .catch(() => {});
+
     if (typeof window !== 'undefined') {
       try {
         const params = new URLSearchParams(window.location.search);
@@ -405,6 +416,9 @@ export default function RegisterForm() {
         console.warn('Error reading referral param:', e);
       }
     }
+    return () => {
+      active = false;
+    };
   }, []);
   
   const [photoMode, setPhotoMode] = useState<'camera' | 'upload'>('camera');
@@ -1369,7 +1383,7 @@ export default function RegisterForm() {
                 </div>
               </div>
               <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-400 text-slate-950 whitespace-nowrap shadow-xs">
-                5.000 Ɱ Inclusi
+                {initialMondialEndowment.toLocaleString('it-IT')} Ɱ Inclusi
               </span>
             </div>
           )}

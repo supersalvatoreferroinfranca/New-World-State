@@ -23,6 +23,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { useBranding } from '../../hooks/useBranding';
 import LanguageSelector from '../common/LanguageSelector';
+import { safeFetch } from '../../services/api';
 
 export type TabId = 
   | 'welcome' 
@@ -55,6 +56,22 @@ export default function Header({ activeTab, setActiveTab }: HeaderProps) {
 
   // Citizen Session for top badge
   const [citizen, setCitizen] = useState<any>(null);
+  const [mondialInitialLabel, setMondialInitialLabel] = useState<string>('10.000 Ɱ');
+
+  useEffect(() => {
+    let active = true;
+    safeFetch('/api/mondial/config')
+      .then((res) => res.json())
+      .then((data) => {
+        if (active && data?.success && data?.config?.initial_balance) {
+          setMondialInitialLabel(`${Number(data.config.initial_balance).toLocaleString('it-IT')} Ɱ`);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const loadCitizen = () => {
@@ -142,7 +159,7 @@ export default function Header({ activeTab, setActiveTab }: HeaderProps) {
     badge?: string;
   }> = [
     { id: 'welcome', label: t('homeIntro') || 'Home', icon: Home },
-    { id: 'mondial', label: 'Mondial (Ɱ) Baratto Solidale', icon: Coins, badge: '5.000 Ɱ' },
+    { id: 'mondial', label: 'Mondial (Ɱ) Baratto Solidale', icon: Coins, badge: mondialInitialLabel },
     { id: 'democracy', label: t('directDemocracy') || 'Democrazia Diretta', icon: Landmark, badge: 'Vota' },
     { id: 'projects', label: tText('Works & Projects', 'Opere Comunitarie'), icon: Droplets },
     { id: 'news', label: t('news') || 'Notizie & Cronache', icon: Newspaper },

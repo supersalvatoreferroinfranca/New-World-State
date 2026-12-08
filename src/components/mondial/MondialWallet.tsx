@@ -31,6 +31,7 @@ import {
 import {
   BARTER_CATEGORIES,
   BarterCategory,
+  MondialConfig,
   MondialListing,
   MondialTransaction,
   MondialWallet as WalletState,
@@ -80,6 +81,11 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
   const [activeTab, setActiveTab] = useState<'overview' | 'listings' | 'pay' | 'receive' | 'ledger' | 'referrals'>('overview');
 
   // Wallet & transaction state
+  const [mondialConfig, setMondialConfig] = useState<MondialConfig>({
+    initial_balance: 10000,
+    referral_bonus_amount: 5000,
+    referral_target_count: 50
+  });
   const [wallet, setWallet] = useState<WalletState | null>(null);
   const [transactions, setTransactions] = useState<MondialTransaction[]>([]);
   const [publicLedger, setPublicLedger] = useState<PublicLedgerEntry[]>([]);
@@ -249,10 +255,28 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
     }
   }, []);
 
+  const loadMondialConfig = useCallback(async () => {
+    try {
+      const res = await safeFetch('/api/mondial/config');
+      const data = await res.json();
+      if (data?.success && data?.config) {
+        setMondialConfig({
+          initial_balance: Number(data.config.initial_balance) || 10000,
+          referral_bonus_amount: Number(data.config.referral_bonus_amount) || 5000,
+          referral_target_count: Number(data.config.referral_target_count) || 50,
+          updated_at: data.config.updated_at || null
+        });
+      }
+    } catch {
+      // Fallback to default 10.000 Ɱ
+    }
+  }, []);
+
   useEffect(() => {
+    loadMondialConfig();
     loadWalletData();
     loadPublicLedger();
-  }, [loadWalletData, loadPublicLedger]);
+  }, [loadMondialConfig, loadWalletData, loadPublicLedger]);
 
   // Generate QR Code for receiving value
   useEffect(() => {
@@ -728,7 +752,8 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
   });
 
   // Calculate referral progress
-  const referralTarget = 50;
+  const referralTarget = mondialConfig.referral_target_count || 50;
+  const referralBonusFormatted = mondialConfig.referral_bonus_amount.toLocaleString('it-IT');
   const currentReferrals = wallet?.referral_count || 0;
   const referralPercent = Math.min(100, Math.round((currentReferrals / referralTarget) * 100));
 
@@ -1172,7 +1197,10 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
 
               <p className="text-xs text-slate-300 flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-[#c5a880]" />
-                Dotazione solidale di ingresso: <strong className="font-mono tabular-nums">5.000,00 Ɱ</strong>
+                Dotazione solidale di ingresso:{' '}
+                <strong className="font-mono tabular-nums">
+                  {mondialConfig.initial_balance.toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ
+                </strong>
               </p>
             </div>
 
@@ -1216,8 +1244,8 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
               </div>
               <span className="font-semibold text-[#c5a880]">
                 {wallet?.referral_bonus_awarded
-                  ? '✓ Bonus +5.000 Ɱ Riconosciuto!'
-                  : `Mancano ${Math.max(0, referralTarget - currentReferrals)} iscritti per altri +5.000 Ɱ`}
+                  ? `✓ Bonus +${referralBonusFormatted} Ɱ Riconosciuto!`
+                  : `Mancano ${Math.max(0, referralTarget - currentReferrals)} iscritti per altri +${referralBonusFormatted} Ɱ`}
               </span>
             </div>
 
@@ -1238,7 +1266,7 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
             { id: 'pay', label: 'Paga (QR)', icon: ScanLine, accent: 'text-[#c5a880]' },
             { id: 'receive', label: 'Ricevi (QR)', icon: QrCode, accent: 'text-[#c5a880]' },
             { id: 'ledger', label: 'Registro Pubblico', icon: Globe, accent: 'text-emerald-600' },
-            { id: 'referrals', label: 'Inviti (+5.000 Ɱ)', icon: Users, accent: 'text-indigo-600' }
+            { id: 'referrals', label: `Inviti (+${referralBonusFormatted} Ɱ)`, icon: Users, accent: 'text-indigo-600' }
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -1812,6 +1840,9 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
             sessionToken={sessionToken}
             walletReferralCount={wallet?.referral_count}
             walletBonusAwarded={wallet?.referral_bonus_awarded}
+            initialBalance={mondialConfig.initial_balance}
+            bonusAmount={mondialConfig.referral_bonus_amount}
+            targetCount={mondialConfig.referral_target_count}
             onGoToRegister={onGoToRegister}
           />
         )}
