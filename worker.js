@@ -6671,7 +6671,7 @@ Rispondi ESCLUSIVAMENTE con un JSON valido con questi campi:
       if (url.pathname === '/api/democracy/preflight' && request.method === 'POST') {
         try {
           const body = await request.json().catch(() => ({}));
-          const { usernameOrCode } = body;
+          const { usernameOrCode, forceEmailOtp } = body;
           if (!usernameOrCode) {
             return new Response(JSON.stringify({ success: false, message: 'Specificare username, email o codice cittadino.' }), {
               status: 400,
@@ -6705,7 +6705,7 @@ Rispondi ESCLUSIVAMENTE con un JSON valido con questi campi:
           if (cit.status !== 'approved') {
             return new Response(JSON.stringify({ 
               success: false, 
-              message: 'Il tuo profilo di cittadinanza è in stato di revisione o non approvato ("' + (cit.status || 'pending') + '"). Solo i cittadini approvati possono accedere al voto sovrano.' 
+              message: 'Il tuo profilo di cittadinanza è in stato di revisione o non approvato ("' + (cit.status || 'pending') + '"). Solo i cittadini approvati possono accedere ai servizi sovrani.' 
             }), {
               status: 401,
               headers: { ...corsHeaders, 'Content-Type': 'application/json' }
@@ -6713,37 +6713,78 @@ Rispondi ESCLUSIVAMENTE con un JSON valido con questi campi:
           }
 
           const userEmail = cit.email || '';
-          const tempPassword = 'NWS-' + Math.floor(100000 + Math.random() * 900000);
-          await queryDb('UPDATE citizens SET password = $1 WHERE id = $2', [tempPassword, cit.id]);
+          const userPhone = cit.phoneNumber || cit.phone_number || '';
+          const hasEmail = userEmail.includes('@');
+          const inputIsEmail = String(usernameOrCode).includes('@');
+          const inputIsPhone = /^\+?[0-9\s\-]{6,16}$/.test(String(usernameOrCode).trim()) && !inputIsEmail;
 
-          if (userEmail && userEmail.includes('@')) {
-            const emailHtml = `
-              <div style="font-family: sans-serif; max-width: 650px; margin: 0 auto; padding: 30px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 20px; color: #1e293b; line-height: 1.6;">
-                <div style="text-align: center; margin-bottom: 24px;">
-                  <span style="font-size: 11px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.15em; color: #b45309; display: block; margin-bottom: 4px;">Federazione di New World State</span>
-                  <h2 style="font-family: Georgia, serif; font-size: 22px; color: #011d4e; margin: 0;">Password Temporanea Democrazia Diretta</h2>
-                </div>
-                <p style="font-size: 15px; margin-top: 10px;">Caro cittadino del New World State,</p>
-                <div style="background-color: #f1f5f9; border: 1px dashed #cbd5e1; border-radius: 12px; padding: 20px; text-align: center; margin: 25px 0;">
-                  <p style="font-size: 10px; text-transform: uppercase; font-family: monospace; letter-spacing: 0.1em; color: #64748b; margin: 0 0 8px 0;">Tua Password Temporanea (OTP):</p>
-                  <div style="font-family: monospace; font-size: 32px; letter-spacing: 0.05em; font-weight: bold; color: #0284c7; padding: 10px; border-radius: 8px;">
-                    ${tempPassword}
+          if (forceEmailOtp || (!inputIsPhone && (inputIsEmail || hasEmail || !userPhone))) {
+            const tempPassword = 'NWS-' + Math.floor(100000 + Math.random() * 900000);
+            try {
+              await queryDb('ALTER TABLE citizens ADD COLUMN IF NOT EXISTS otp_code TEXT');
+              await queryDb('ALTER TABLE citizens ADD COLUMN IF NOT EXISTS otp_expires_at TIMESTAMP WITH TIME ZONE');
+              await queryDb(
+                `UPDATE citizens SET otp_code = $1, otp_expires_at = NOW() + INTERVAL '15 minutes' WHERE id = $2`,
+                [tempPassword, cit.id]
+              );
+            } catch {
+              await queryDb('UPDATE citizens SET password = $1 WHERE id = $2', [tempPassword, cit.id]);
+            }
+
+            if (hasEmail) {
+              const emailHtml = `
+                <div style="font-family: sans-serif; max-width: 650px; margin: 0 auto; padding: 30px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 20px; color: #1e293b; line-height: 1.6;">
+                  <div style="text-align: center; margin-bottom: 24px;">
+                    <span style="font-size: 11px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.15em; color: #b45309; display: block; margin-bottom: 4px;">Federazione di New World State</span>
+                    <h2 style="font-family: Georgia, serif; font-size: 22px; color: #011d4e; margin: 0;">Codice di Accesso Unico NWS</h2>
+                  </div>
+                  <p style="font-size: 15px; margin-top: 10px;">Caro cittadino del New World State,</p>
+                  <p style="font-size: 14px; color: #334155;">Usa questo codice temporaneo (valido 15 minuti) per accedere al portale federale e al tuo Portafoglio Mondial:</p>
+                  <div style="background-color: #f1f5f9; border: 1px dashed #cbd5e1; border-radius: 12px; padding: 20px; text-align: center; margin: 25px 0;">
+                    <p style="font-size: 10px; text-transform: uppercase; font-family: monospace; letter-spacing: 0.1em; color: #64748b; margin: 0 0 8px 0;">Tua Password Temporanea (OTP):</p>
+                    <div style="font-family: monospace; font-size: 32px; letter-spacing: 0.05em; font-weight: bold; color: #0284c7; padding: 10px; border-radius: 8px;">
+                      ${tempPassword}
+                    </div>
                   </div>
                 </div>
-              </div>
-            `;
-            await sendEmail(userEmail.trim(), 'Password Temporanea - Democrazia Diretta New World State', emailHtml, env)
-              .catch(e => console.warn('[PREFLIGHT-EMAIL-FAILED]', e));
-          }
+              `;
+              await sendEmail(userEmail.trim(), 'Codice di Accesso Unico - New World State', emailHtml, env)
+                .catch(e => console.warn('[PREFLIGHT-EMAIL-FAILED]', e));
+            }
 
-          return new Response(JSON.stringify({ 
-            success: true, 
-            channel: 'email',
-            maskedTarget: userEmail ? userEmail.replace(/(.{2})(.*)(@.*)/, '$1***$3') : 'Email registrata',
-            message: 'Abbiamo inviato un codice OTP temporaneo al tuo indirizzo email.'
-          }), {
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-          });
+            return new Response(JSON.stringify({ 
+              success: true, 
+              mode: 'temp-email',
+              channel: 'email',
+              email: userEmail,
+              maskedTarget: userEmail ? userEmail.replace(/(.{2})(.*)(@.*)/, '$1***$3') : 'Email registrata',
+              message: 'Abbiamo inviato un codice OTP temporaneo al tuo indirizzo email registrato.'
+            }), {
+              headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            });
+          } else {
+            const tempPassword = 'SMS-' + Math.floor(100000 + Math.random() * 900000);
+            try {
+              await queryDb('ALTER TABLE citizens ADD COLUMN IF NOT EXISTS otp_code TEXT');
+              await queryDb('ALTER TABLE citizens ADD COLUMN IF NOT EXISTS otp_expires_at TIMESTAMP WITH TIME ZONE');
+              await queryDb(
+                `UPDATE citizens SET otp_code = $1, otp_expires_at = NOW() + INTERVAL '15 minutes' WHERE id = $2`,
+                [tempPassword, cit.id]
+              );
+            } catch {
+              await queryDb('UPDATE citizens SET password = $1 WHERE id = $2', [tempPassword, cit.id]);
+            }
+
+            return new Response(JSON.stringify({
+              success: true,
+              mode: 'temp-phone',
+              phone: userPhone,
+              tempPassword,
+              message: 'Codice temporaneo generato per il numero registrato.'
+            }), {
+              headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            });
+          }
         } catch (err) {
           return new Response(JSON.stringify({ success: false, message: 'Errore interno: ' + err.message }), {
             status: 500,
@@ -6764,12 +6805,26 @@ Rispondi ESCLUSIVAMENTE con un JSON valido con questi campi:
           }
 
           const uppercaseVal = String(usernameOrCode).trim().toUpperCase();
-          const rows = await queryDb(
-            `SELECT * FROM citizens WHERE 
-              (UPPER("citizenCode") = $1 OR UPPER(username) = $1 OR UPPER(email) = $1)
-              AND password = $2`,
-            [uppercaseVal, password]
-          );
+          const secretInput = String(password).trim();
+          let rows;
+          try {
+            rows = await queryDb(
+              `SELECT * FROM citizens WHERE 
+                (UPPER("citizenCode") = $1 OR UPPER(username) = $1 OR UPPER(email) = $1)
+                AND (
+                  password = $2
+                  OR (otp_code IS NOT NULL AND otp_code = $2 AND (otp_expires_at IS NULL OR otp_expires_at > NOW()))
+                )`,
+              [uppercaseVal, secretInput]
+            );
+          } catch {
+            rows = await queryDb(
+              `SELECT * FROM citizens WHERE 
+                (UPPER("citizenCode") = $1 OR UPPER(username) = $1 OR UPPER(email) = $1)
+                AND password = $2`,
+              [uppercaseVal, secretInput]
+            );
+          }
 
           if (rows.length === 0) {
             return new Response(JSON.stringify({ 
@@ -6785,11 +6840,15 @@ Rispondi ESCLUSIVAMENTE con un JSON valido con questi campi:
           if (cit.status !== 'approved') {
             return new Response(JSON.stringify({ 
               success: false, 
-              message: 'Il tuo profilo di cittadinanza è in stato "' + (cit.status || 'pending') + '". Solo i cittadini approvati possono accedere al voto.' 
+              message: 'Il tuo profilo di cittadinanza è in stato "' + (cit.status || 'pending') + '". Solo i cittadini approvati possono accedere.' 
             }), {
               status: 401,
               headers: { ...corsHeaders, 'Content-Type': 'application/json' }
             });
+          }
+
+          if (cit.otp_code && cit.otp_code === secretInput) {
+            await queryDb('UPDATE citizens SET otp_code = NULL, otp_expires_at = NULL WHERE id = $1', [cit.id]).catch(() => {});
           }
 
           const citizenPayload = {

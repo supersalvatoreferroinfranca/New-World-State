@@ -24,7 +24,9 @@ import {
   CheckCircle2,
   SlidersHorizontal,
   LogOut,
-  Store
+  Store,
+  Mail,
+  ArrowRight
 } from 'lucide-react';
 import {
   BARTER_CATEGORIES,
@@ -35,6 +37,14 @@ import {
   PublicLedgerEntry
 } from '../../types/mondial';
 import { safeFetch } from '../../services/api';
+import {
+  clearCitizenSessionToken,
+  clearUnifiedCitizenSession,
+  getCitizenSessionToken,
+  readStoredCitizen,
+  setUnifiedCitizenSession,
+  subscribeCitizenSession
+} from '../../services/citizenSession';
 import MondialPresentationDemo from './MondialPresentationDemo';
 import ReferralProgramPanel from './ReferralProgramPanel';
 import BachecaBarattoPanel from './BachecaBarattoPanel';
@@ -62,19 +72,9 @@ function createTransferIdempotencyKey(): string {
 }
 
 export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
-  // Public citizen profile (kept in storage for cross-tab profile display; NEVER stores auth token)
-  const [citizen, setCitizen] = useState<CitizenSession | null>(() => {
-    try {
-      const saved = localStorage.getItem('nws_democracy_citizen') || sessionStorage.getItem('nws_democracy_citizen');
-      if (saved) return JSON.parse(saved);
-    } catch (e) {
-      console.warn('Error reading citizen session:', e);
-    }
-    return null;
-  });
-
-  // Signed Bearer session token (strictly in React memory ONLY — never persisted to localStorage/sessionStorage)
-  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  // Unified citizen profile & in-memory signed Bearer token (shared with Direct Democracy portal)
+  const [citizen, setCitizen] = useState<CitizenSession | null>(() => readStoredCitizen());
+  const [sessionToken, setSessionToken] = useState<string | null>(() => getCitizenSessionToken());
 
   // Active view tab
   const [activeTab, setActiveTab] = useState<'overview' | 'listings' | 'pay' | 'receive' | 'ledger' | 'referrals'>('overview');
@@ -88,16 +88,24 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [bannerFeedback, setBannerFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Quick Login / Switch profile modal
+  // Quick Login / Switch profile modal (2-step unified preflight + OTP/password)
   const [isLoginModalOpen, setIsLoginModalOpen] = useState<boolean>(false);
+  const [loginStep, setLoginStep] = useState<'identifier' | 'secret'>('identifier');
   const [loginCodeOrUser, setLoginCodeOrUser] = useState<string>('');
   const [loginPassword, setLoginPassword] = useState<string>('');
+  const [loginPreflightMsg, setLoginPreflightMsg] = useState<string | null>(null);
+  const [loginMaskedTarget, setLoginMaskedTarget] = useState<string | null>(null);
+  const [loginTempPhoneCode, setLoginTempPhoneCode] = useState<string | null>(null);
+  const [isRequestingLoginOtp, setIsRequestingLoginOtp] = useState<boolean>(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
 
-  // Session unlock inline password state (when citizen profile is remembered, but signed token is absent in memory)
+  // Session unlock inline state (when profile is cached, but memory token is absent after reload)
   const [unlockPassword, setUnlockPassword] = useState<string>('');
   const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [unlockOtpMessage, setUnlockOtpMessage] = useState<string | null>(null);
+  const [unlockTempPhoneCode, setUnlockTempPhoneCode] = useState<string | null>(null);
+  const [isSendingUnlockOtp, setIsSendingUnlockOtp] = useState<boolean>(false);
   const [isUnlocking, setIsUnlocking] = useState<boolean>(false);
 
   // Pay / Transfer State (Barter flow)
@@ -145,32 +153,18 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
     }, 6000);
   }, []);
 
-  // Sync citizen profile changes across tabs
+  // Sync unified citizen profile & in-memory token across views and tabs
   useEffect(() => {
-    const syncCitizen = () => {
-      try {
-        const saved = localStorage.getItem('nws_democracy_citizen') || sessionStorage.getItem('nws_democracy_citizen');
-        const nextCit = saved ? (JSON.parse(saved) as CitizenSession) : null;
-        setCitizen((prev) => {
-          if (prev?.id !== nextCit?.id) {
-            setSessionToken(null);
-            setWallet(null);
-            setTransactions([]);
-          }
-          return nextCit;
-        });
-        setWalletAccessDenied(false);
-      } catch {
-        setCitizen(null);
-        setSessionToken(null);
+    const unsubscribe = subscribeCitizenSession(({ citizen: nextCit, token: nextToken }) => {
+      setCitizen(nextCit);
+      setSessionToken(nextToken);
+      if (!nextToken) {
+        setWallet(null);
+        setTransactions([]);
       }
-    };
-    window.addEventListener('storage', syncCitizen);
-    window.addEventListener('nws_citizen_updated', syncCitizen);
-    return () => {
-      window.removeEventListener('storage', syncCitizen);
-      window.removeEventListener('nws_citizen_updated', syncCitizen);
-    };
+      setWalletAccessDenied(false);
+    });
+    return unsubscribe;
   }, []);
 
   const isCitizenAuthorized = Boolean(
@@ -181,10 +175,10 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
   );
 
   const handleSessionExpired = useCallback(() => {
-    setSessionToken(null);
+    clearCitizenSessionToken();
     setWallet(null);
     setTransactions([]);
-    setUnlockError('Sessione di sicurezza scaduta o da confermare. Reinserisci la tua password per continuare.');
+    setUnlockError('Sessione di sicurezza scaduta o da confermare. Richiedi un codice via email o inserisci la password per continuare.');
   }, []);
 
   // Load wallet data (ONLY when authenticated with a valid signed Bearer token)
@@ -538,12 +532,63 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
     }
   };
 
-  // Citizen Login Submit (Modal)
+  const openLoginModal = () => {
+    setLoginStep('identifier');
+    setLoginError(null);
+    setLoginPreflightMsg(null);
+    setLoginMaskedTarget(null);
+    setLoginTempPhoneCode(null);
+    setLoginPassword('');
+    setIsLoginModalOpen(true);
+  };
+
+  // Step 1 of Unified Citizen Login Modal (Preflight -> sends email OTP when applicable)
+  const handleCitizenPreflight = async (e?: React.FormEvent, forceEmailOtp = false) => {
+    if (e) e.preventDefault();
+    setLoginError(null);
+    setLoginPreflightMsg(null);
+    setLoginTempPhoneCode(null);
+
+    if (!loginCodeOrUser.trim()) {
+      setLoginError('Inserisci il tuo Codice Cittadino, Username o Email.');
+      return;
+    }
+
+    setIsRequestingLoginOtp(true);
+    try {
+      const res = await safeFetch('/api/democracy/preflight', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          usernameOrCode: loginCodeOrUser.trim(),
+          forceEmailOtp
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setLoginStep('secret');
+        setLoginPreflightMsg(data.message || 'Verifica la tua email per il codice temporaneo di accesso.');
+        setLoginMaskedTarget(data.maskedTarget || data.email || null);
+        if (data.mode === 'temp-phone' && data.tempPassword) {
+          setLoginTempPhoneCode(data.tempPassword);
+        }
+        setLoginPassword('');
+      } else {
+        setLoginError(data.message || 'Profilo non riconosciuto o non ancora approvato.');
+      }
+    } catch (err: any) {
+      setLoginError('Errore di connessione: ' + (err?.message || 'Server non raggiungibile'));
+    } finally {
+      setIsRequestingLoginOtp(false);
+    }
+  };
+
+  // Step 2 of Unified Citizen Login Modal
   const handleCitizenLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
-    if (!loginCodeOrUser || !loginPassword) {
-      setLoginError('Inserisci codice cittadino e password.');
+    if (!loginCodeOrUser.trim() || !loginPassword.trim()) {
+      setLoginError('Inserisci il codice temporaneo ricevuto o la tua password.');
       return;
     }
 
@@ -554,23 +599,25 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           usernameOrCode: loginCodeOrUser.trim(),
-          password: loginPassword
+          password: loginPassword.trim()
         })
       });
       const data = await res.json();
       if (res.ok && data.success && data.citizen) {
-        localStorage.setItem('nws_democracy_citizen', JSON.stringify(data.citizen));
-        sessionStorage.setItem('nws_democracy_citizen', JSON.stringify(data.citizen));
-        setCitizen(data.citizen);
-        setSessionToken(data.token || null);
+        if (!data.token) {
+          setLoginError('Accesso riconosciuto, ma il server remoto non ha ancora emesso il token di sessione firmato. Pubblica l\'aggiornamento del worker su Cloudflare per completare lo sblocco.');
+          return;
+        }
+        setUnifiedCitizenSession(data.citizen, data.token);
         setWalletAccessDenied(false);
         setUnlockError(null);
-        window.dispatchEvent(new Event('nws_citizen_updated'));
+        setUnlockOtpMessage(null);
         setIsLoginModalOpen(false);
         setLoginCodeOrUser('');
         setLoginPassword('');
+        setLoginStep('identifier');
       } else {
-        setLoginError(data.message || 'Credenziali non valide o profilo in attesa.');
+        setLoginError(data.message || 'Codice non valido o profilo non ancora approvato.');
       }
     } catch (err: any) {
       setLoginError('Errore durante il login: ' + (err?.message || 'Server non raggiungibile'));
@@ -579,14 +626,54 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
     }
   };
 
-  // Inline session unlock (when profile exists in storage, but memory token is absent)
+  // Send temporary email OTP directly from the inline Wallet Unlock card
+  const handleSendUnlockEmailOtp = async () => {
+    if (!citizen) return;
+    const identifier = citizen.citizenCode || citizen.username || citizen.email || '';
+    if (!identifier) return;
+
+    setUnlockError(null);
+    setUnlockOtpMessage(null);
+    setUnlockTempPhoneCode(null);
+    setIsSendingUnlockOtp(true);
+
+    try {
+      const res = await safeFetch('/api/democracy/preflight', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          usernameOrCode: identifier,
+          forceEmailOtp: true
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setUnlockPassword('');
+        if (data.mode === 'temp-phone' && data.tempPassword) {
+          setUnlockTempPhoneCode(data.tempPassword);
+          setUnlockOtpMessage('Codice temporaneo generato per il tuo profilo.');
+        } else {
+          const dest = data.maskedTarget || citizen.email || 'tua email registrata';
+          setUnlockOtpMessage(`Codice temporaneo inviato a ${dest}. Controlla la casella email e inseriscilo qui sotto.`);
+        }
+      } else {
+        setUnlockError(data.message || 'Impossibile inviare il codice temporaneo via email.');
+      }
+    } catch (err: any) {
+      setUnlockError('Errore durante l\'invio del codice: ' + (err?.message || 'Riprova tra poco'));
+    } finally {
+      setIsSendingUnlockOtp(false);
+    }
+  };
+
+  // Inline session unlock (when profile exists in storage, but memory token is absent after refresh)
   const handleUnlockSession = async (e: React.FormEvent) => {
     e.preventDefault();
     setUnlockError(null);
     if (!citizen) return;
     const identifier = citizen.citizenCode || citizen.username || citizen.email || '';
-    if (!identifier || !unlockPassword) {
-      setUnlockError('Inserisci la tua password di cittadinanza.');
+    if (!identifier || !unlockPassword.trim()) {
+      setUnlockError('Inserisci il codice temporaneo ricevuto via email oppure la tua password.');
       return;
     }
 
@@ -597,20 +684,23 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           usernameOrCode: identifier,
-          password: unlockPassword
+          password: unlockPassword.trim()
         })
       });
       const data = await res.json();
-      if (res.ok && data.success && data.citizen && data.token) {
-        localStorage.setItem('nws_democracy_citizen', JSON.stringify(data.citizen));
-        sessionStorage.setItem('nws_democracy_citizen', JSON.stringify(data.citizen));
-        setCitizen(data.citizen);
-        setSessionToken(data.token);
+      if (res.ok && data.success && data.citizen) {
+        if (!data.token) {
+          setUnlockError('Accesso riconosciuto, ma il server remoto non ha ancora emesso il token di sessione firmato. Pubblica l\'aggiornamento del worker su Cloudflare per sbloccare il portafoglio.');
+          return;
+        }
+        setUnifiedCitizenSession(data.citizen, data.token);
         setWalletAccessDenied(false);
         setUnlockPassword('');
         setUnlockError(null);
+        setUnlockOtpMessage(null);
+        setUnlockTempPhoneCode(null);
       } else {
-        setUnlockError(data.message || 'Password non valida o profilo non approvato.');
+        setUnlockError(data.message || 'Codice o password non validi. Richiedi un nuovo codice via email qui sopra.');
       }
     } catch (err: any) {
       setUnlockError('Errore di connessione: ' + (err?.message || 'Riprova tra poco'));
@@ -620,16 +710,14 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
   };
 
   const handleCitizenLogout = () => {
-    localStorage.removeItem('nws_democracy_citizen');
-    sessionStorage.removeItem('nws_democracy_citizen');
-    setCitizen(null);
-    setSessionToken(null);
+    clearUnifiedCitizenSession();
     setWallet(null);
     setTransactions([]);
     setWalletAccessDenied(false);
     setUnlockPassword('');
     setUnlockError(null);
-    window.dispatchEvent(new Event('nws_citizen_updated'));
+    setUnlockOtpMessage(null);
+    setUnlockTempPhoneCode(null);
   };
 
   // Filtered transactions
@@ -660,9 +748,9 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
         </div>
 
         <div className="space-y-1">
-          <h3 className="text-base font-bold text-slate-900">Accedi con la tua Cittadinanza</h3>
+          <h3 className="text-base font-bold text-slate-900">Accesso Unico Cittadino</h3>
           <p className="text-xs text-slate-500">
-            Inserisci le tue credenziali per collegare il tuo portafoglio istituzionale Mondial.
+            Accedi una sola volta per sbloccare sia Democrazia Diretta che il Portafoglio Mondial.
           </p>
         </div>
 
@@ -672,51 +760,125 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
           </div>
         )}
 
-        <form onSubmit={handleCitizenLogin} className="space-y-3 text-left">
-          <div>
-            <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-              Codice Cittadino / Username / Email
-            </label>
-            <input
-              type="text"
-              required
-              placeholder="es. NWS-IT-2025-0012"
-              value={loginCodeOrUser}
-              onChange={(e) => setLoginCodeOrUser(e.target.value)}
-              className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a1c3e]"
-            />
-          </div>
+        {loginStep === 'identifier' ? (
+          <form onSubmit={(e) => handleCitizenPreflight(e, false)} className="space-y-3 text-left">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                Codice Cittadino / Username / Email
+              </label>
+              <input
+                type="text"
+                required
+                placeholder="es. FN5B-XTTT-HKUK-OMMD"
+                value={loginCodeOrUser}
+                onChange={(e) => setLoginCodeOrUser(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a1c3e]"
+              />
+              <p className="text-[11px] text-slate-500 mt-1.5">
+                Al passaggio successivo potrai ricevere il codice temporaneo via email oppure usare la tua password.
+              </p>
+            </div>
 
-          <div>
-            <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-              Password
-            </label>
-            <input
-              type="password"
-              required
-              value={loginPassword}
-              onChange={(e) => setLoginPassword(e.target.value)}
-              className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a1c3e]"
-            />
-          </div>
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsLoginModalOpen(false)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs transition-colors cursor-pointer"
+              >
+                Annulla
+              </button>
+              <button
+                type="submit"
+                disabled={isRequestingLoginOtp}
+                className="flex-1 py-2.5 rounded-xl bg-[#0a1c3e] hover:bg-[#142d5c] text-white font-bold text-xs transition-colors cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
+              >
+                {isRequestingLoginOtp ? 'Verifica...' : (
+                  <>
+                    Continua <ArrowRight className="w-3.5 h-3.5" />
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={handleCitizenLogin} className="space-y-3 text-left">
+            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs">
+              <div className="truncate pr-2">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Profilo</div>
+                <div className="font-mono font-bold text-slate-800 truncate">{loginCodeOrUser}</div>
+                {loginMaskedTarget && (
+                  <div className="text-[10px] text-emerald-700">Email: {loginMaskedTarget}</div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginStep('identifier');
+                  setLoginError(null);
+                  setLoginPreflightMsg(null);
+                }}
+                className="text-[11px] font-bold text-[#0a1c3e] hover:underline shrink-0 cursor-pointer"
+              >
+                Cambia
+              </button>
+            </div>
 
-          <div className="flex gap-2 pt-2">
+            {loginPreflightMsg && (
+              <div className="p-2.5 bg-emerald-50 text-emerald-800 text-xs rounded-xl border border-emerald-200 text-left">
+                {loginPreflightMsg}
+              </div>
+            )}
+
+            {loginTempPhoneCode && (
+              <div className="p-2.5 bg-slate-900 text-emerald-300 font-mono text-xs rounded-xl text-center">
+                Codice rilevato: <strong>{loginTempPhoneCode}</strong>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                Codice Email (NWS-...) o Password
+              </label>
+              <input
+                type="text"
+                autoComplete="one-time-code"
+                required
+                autoFocus
+                placeholder="es. NWS-123456"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#0a1c3e]"
+              />
+            </div>
+
             <button
               type="button"
-              onClick={() => setIsLoginModalOpen(false)}
-              className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs transition-colors cursor-pointer"
+              onClick={() => handleCitizenPreflight(undefined, true)}
+              disabled={isRequestingLoginOtp}
+              className="w-full py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
-              Annulla
+              <Mail className="w-3.5 h-3.5" />
+              {isRequestingLoginOtp ? 'Invio in corso...' : 'Invia / Reinvia codice via Email'}
             </button>
-            <button
-              type="submit"
-              disabled={isLoggingIn}
-              className="flex-1 py-2.5 rounded-xl bg-[#0a1c3e] hover:bg-[#142d5c] text-white font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
-            >
-              {isLoggingIn ? 'Accesso...' : 'Accedi'}
-            </button>
-          </div>
-        </form>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsLoginModalOpen(false)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs transition-colors cursor-pointer"
+              >
+                Annulla
+              </button>
+              <button
+                type="submit"
+                disabled={isLoggingIn}
+                className="flex-1 py-2.5 rounded-xl bg-[#0a1c3e] hover:bg-[#142d5c] text-white font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isLoggingIn ? 'Accesso...' : 'Accedi'}
+              </button>
+            </div>
+          </form>
+        )}
       </div>
     </div>
   ) : null;
@@ -728,7 +890,7 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
           citizen={citizen}
           publicLedger={publicLedger}
           onRefreshLedger={loadPublicLedger}
-          onOpenLogin={() => setIsLoginModalOpen(true)}
+          onOpenLogin={openLoginModal}
           onLogout={handleCitizenLogout}
           onGoToRegister={onGoToRegister}
         />
@@ -750,7 +912,7 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
               <div>
                 <h2 className="text-base font-bold text-[#0a1c3e]">Sblocca Sessione Portafoglio</h2>
                 <p className="text-xs text-slate-500">
-                  Verifica rapida richiesta per aprire il portafoglio Mondial in sicurezza.
+                  Ricevi un codice temporaneo via email oppure inserisci la tua password per sbloccare l&apos;accesso unico.
                 </p>
               </div>
             </div>
@@ -763,7 +925,33 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
               <div className="font-mono text-slate-600">
                 {citizen?.citizenCode || citizen?.username || citizen?.email}
               </div>
+              {citizen?.email && (
+                <div className="text-[11px] text-slate-500 truncate">{citizen.email}</div>
+              )}
             </div>
+
+            <button
+              type="button"
+              onClick={handleSendUnlockEmailOtp}
+              disabled={isSendingUnlockOtp}
+              className="w-full min-h-[42px] py-2.5 px-4 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <Mail className="w-4 h-4" />
+              {isSendingUnlockOtp ? 'Invio codice via Email...' : 'Invia codice temporaneo via Email'}
+            </button>
+
+            {unlockOtpMessage && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{unlockOtpMessage}</span>
+              </div>
+            )}
+
+            {unlockTempPhoneCode && (
+              <div className="p-3 rounded-xl bg-slate-900 text-emerald-300 font-mono text-xs text-center">
+                Codice rilevato: <strong>{unlockTempPhoneCode}</strong>
+              </div>
+            )}
 
             {unlockError && (
               <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
@@ -772,19 +960,20 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
               </div>
             )}
 
-            <form onSubmit={handleUnlockSession} className="space-y-3.5">
+            <form onSubmit={handleUnlockSession} className="space-y-3.5" autoComplete="off">
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  Password Cittadinanza *
+                  Codice Email (NWS-...) o Password *
                 </label>
                 <input
-                  type="password"
+                  type="text"
+                  name="nws-wallet-otp"
+                  autoComplete="one-time-code"
                   required
-                  autoFocus
                   value={unlockPassword}
                   onChange={(e) => setUnlockPassword(e.target.value)}
-                  placeholder="Inserisci la tua password"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a1c3e]"
+                  placeholder="es. NWS-123456 oppure password"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#0a1c3e]"
                 />
               </div>
 
@@ -800,7 +989,7 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
             <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
               <button
                 type="button"
-                onClick={() => setIsLoginModalOpen(true)}
+                onClick={openLoginModal}
                 className="font-semibold text-[#0a1c3e] hover:underline cursor-pointer"
               >
                 Accedi con altro profilo

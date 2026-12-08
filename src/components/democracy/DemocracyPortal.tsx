@@ -50,6 +50,13 @@ import { NWSShareWidget } from './NWSShareWidget';
 import ReferralProgramPanel from '../mondial/ReferralProgramPanel';
 import FederalChat from '../chat/FederalChat';
 import { Language } from '../../constants/translations';
+import {
+  clearUnifiedCitizenSession,
+  getCitizenSessionToken,
+  readStoredCitizen,
+  setUnifiedCitizenSession,
+  subscribeCitizenSession
+} from '../../services/citizenSession';
 
 const AUTH_TEXTS: Record<Language, {
   authTitle: string;
@@ -345,15 +352,9 @@ const DEFAULT_ROLES_MAP_IT: Record<number, string> = {
 export default function DemocracyPortal({ onGoToAdmin }: { onGoToAdmin?: () => void } = {}) {
   const { language } = useI18n();
 
-  // Citizen auth states
-  const [citizen, setCitizen] = useState<CitizenSession | null>(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('nws_democracy_citizen') || sessionStorage.getItem('nws_democracy_citizen');
-      return saved ? JSON.parse(saved) : null;
-    }
-    return null;
-  });
-  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  // Citizen auth states (shared unified session)
+  const [citizen, setCitizen] = useState<CitizenSession | null>(() => readStoredCitizen() as CitizenSession | null);
+  const [sessionToken, setSessionToken] = useState<string | null>(() => getCitizenSessionToken());
 
   // Custom roles state
   const [customRoles, setCustomRoles] = useState<any[]>([]);
@@ -542,11 +543,21 @@ export default function DemocracyPortal({ onGoToAdmin }: { onGoToAdmin?: () => v
   };
 
   useEffect(() => {
+    const unsubscribe = subscribeCitizenSession(({ citizen: nextCitizen, token: nextToken }) => {
+      setCitizen(nextCitizen as CitizenSession | null);
+      setSessionToken(nextToken);
+    });
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
     // Avvia la sincronizzazione in background per notifiche di voto e modifiche anagrafe personale
     startBackgroundSync(citizen ? citizen.id : null, (newStatus) => {
       setCitizen(prev => {
-        if (prev && prev.status !== newStatus) {
-          return { ...prev, status: newStatus };
+        if (prev && (prev as any).status !== newStatus) {
+          const updated = { ...prev, status: newStatus };
+          setUnifiedCitizenSession(updated as any);
+          return updated;
         }
         return prev;
       });
@@ -578,12 +589,13 @@ export default function DemocracyPortal({ onGoToAdmin }: { onGoToAdmin?: () => v
       const data = await res.json();
       if (res.ok && data.success) {
         setLoginStep('password');
-        setLoginMode(data.mode);
+        const resolvedMode = data.mode || (data.channel === 'email' ? 'temp-email' : 'standard');
+        setLoginMode(resolvedMode);
         setPreflightMessage(data.message);
-        if (data.mode === 'temp-email') {
-          setTargetContactInfo(data.email);
-        } else if (data.mode === 'temp-phone') {
-          setTargetContactInfo(data.phone);
+        if (resolvedMode === 'temp-email') {
+          setTargetContactInfo(data.email || data.maskedTarget || '');
+        } else if (resolvedMode === 'temp-phone') {
+          setTargetContactInfo(data.phone || '');
           setTempPhoneCode(data.tempPassword);
         } else {
           setTargetContactInfo('');
@@ -621,12 +633,7 @@ export default function DemocracyPortal({ onGoToAdmin }: { onGoToAdmin?: () => v
 
       const data = await res.json();
       if (res.ok && data.success) {
-        setCitizen(data.citizen);
-        if (data.token) {
-          setSessionToken(data.token);
-        }
-        sessionStorage.setItem('nws_democracy_citizen', JSON.stringify(data.citizen));
-        localStorage.setItem('nws_democracy_citizen', JSON.stringify(data.citizen));
+        setUnifiedCitizenSession(data.citizen, data.token || null);
         // Reset inputs & login state
         setUsernameInput('');
         setPasswordInput('');
@@ -648,10 +655,7 @@ export default function DemocracyPortal({ onGoToAdmin }: { onGoToAdmin?: () => v
 
   // Log out citizen
   const handleLogout = () => {
-    setCitizen(null);
-    setSessionToken(null);
-    sessionStorage.removeItem('nws_democracy_citizen');
-    localStorage.removeItem('nws_democracy_citizen');
+    clearUnifiedCitizenSession();
     setLoginStep('username');
     setLoginMode('standard');
     setTempPhoneCode(null);
@@ -1050,6 +1054,7 @@ I cittadini della nazione possono discuterne e raffinarla direttamente nel forum
                     </label>
                     <input 
                       type="password"
+                      autoComplete={loginMode !== 'standard' ? 'one-time-code' : 'current-password'}
                       placeholder={authTxt.passwordPlaceholder}
                       id="democracy-login-password"
                       value={passwordInput}

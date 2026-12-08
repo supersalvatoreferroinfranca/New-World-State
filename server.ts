@@ -6423,13 +6423,13 @@ Ufficio dell'Anagrafe Federale del New World State / Federal Civil Registry Depa
 
     // Pre-flight per controllo cittadino ed eventuale invio password temporanea
     apiRouter.post('/democracy/preflight', async (req, res) => {
-      const { usernameOrCode } = req?.body || {};
+      const { usernameOrCode, forceEmailOtp } = req?.body || {};
       if (!usernameOrCode) {
         return res.status(400).json({ success: false, message: 'Specificare username, email, telefono o codice cittadino.' });
       }
 
       if (!dbPool) {
-        return res.status(500).json({ success: false, message: 'Database SQL locale non disponibile.' });
+        return proxyToProductionWorker(req, res);
       }
 
       try {
@@ -6458,7 +6458,7 @@ Ufficio dell'Anagrafe Federale del New World State / Federal Civil Registry Depa
         if (cit.status !== 'approved') {
           return res.status(401).json({ 
             success: false, 
-            message: 'Il tuo profilo di cittadinanza è in stato di revisione o non approvato ("' + (cit.status || 'pending') + '"). Solo i cittadini approvati possono accedere al voto sovrano.' 
+            message: 'Il tuo profilo di cittadinanza è in stato di revisione o non approvato ("' + (cit.status || 'pending') + '"). Solo i cittadini approvati possono accedere ai servizi sovrani.' 
           });
         }
 
@@ -6467,17 +6467,25 @@ Ufficio dell'Anagrafe Federale del New World State / Federal Civil Registry Depa
         const hasEmail = userEmail.includes('@');
         
         // Decidiamo il flusso
-        // Se l'input contiene '@' o se l'utente ha registrato solo l'email (manca il telefono o ha esplicitamente inserito email)
         const inputIsEmail = String(usernameOrCode).includes('@');
         const inputIsPhone = /^\+?[0-9\s\-]{6,16}$/.test(String(usernameOrCode).trim()) && !inputIsEmail;
 
-        if (inputIsEmail || (hasEmail && !userPhone)) {
+        if ((forceEmailOtp && hasEmail) || inputIsEmail || (hasEmail && !userPhone)) {
           // Flusso Password Temporanea via EMAIL
-          // Genera un codice casuale di 6 caratteri
           const tempPassword = 'NWS-' + Math.floor(100000 + Math.random() * 900000);
-          
-          // Aggiorna la password nel database
-          await dbPool.query('UPDATE citizens SET password = $1 WHERE id = $2', [tempPassword, cit.id]);
+          let otpStoredSeparately = false;
+
+          try {
+            await dbPool.query('ALTER TABLE citizens ADD COLUMN IF NOT EXISTS otp_code TEXT');
+            await dbPool.query('ALTER TABLE citizens ADD COLUMN IF NOT EXISTS otp_expires_at TIMESTAMP WITH TIME ZONE');
+            await dbPool.query(
+              `UPDATE citizens SET otp_code = $1, otp_expires_at = NOW() + INTERVAL '15 minutes' WHERE id = $2`,
+              [tempPassword, cit.id]
+            );
+            otpStoredSeparately = true;
+          } catch {
+            await dbPool.query('UPDATE citizens SET password = $1 WHERE id = $2', [tempPassword, cit.id]);
+          }
 
           // Invia email di notifica con la password temporanea
           try {
@@ -6485,16 +6493,16 @@ Ufficio dell'Anagrafe Federale del New World State / Federal Civil Registry Depa
               <div style="font-family: sans-serif; max-width: 650px; margin: 0 auto; padding: 30px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 20px; color: #1e293b; line-height: 1.6;">
                 <div style="text-align: center; margin-bottom: 24px;">
                   <span style="font-size: 11px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.15em; color: #b45309; display: block; margin-bottom: 4px;">Federazione di New World State / New World State Federation</span>
-                  <h2 style="font-family: Georgia, serif; font-size: 22px; color: #011d4e; margin: 0;">Password Temporanea Democrazia Diretta / Direct Democracy Passcode</h2>
+                  <h2 style="font-family: Georgia, serif; font-size: 22px; color: #011d4e; margin: 0;">Codice di Accesso Unico NWS / NWS Unified Passcode</h2>
                 </div>
                 <p style="font-size: 15px; margin-top: 10px;">Caro cittadino del New World State / Dear Citizen of the New World State,</p>
                 
                 <p style="font-size: 14px; margin-bottom: 12px;">
-                  <strong>[IT]</strong> Su tua richiesta di accesso, abbiamo generato una password temporanea per consentirti di effettuare l'accesso sicuro alla piattaforma federale di Democrazia Diretta, partecipare alle deliberazioni nazionali ed esercitare il tuo diritto di voto sovrano.
+                  <strong>[IT]</strong> Su tua richiesta di accesso, abbiamo generato una password temporanea valida 15 minuti per consentirti l'accesso unico alla piattaforma federale (Democrazia Diretta e Portafoglio Mondial).
                 </p>
                 
                 <p style="font-size: 14px; margin-bottom: 24px; color: #475569;">
-                  <strong>[EN]</strong> Upon your login request, we have generated a temporary passcode to grant you secure access to the federal Direct Democracy platform, permitting active participation in national consultations and the exercise of your sovereign voting rights.
+                  <strong>[EN]</strong> Upon your login request, we have generated a temporary passcode (valid for 15 minutes) granting unified access to the Direct Democracy platform and Mondial Wallet.
                 </p>
 
                 <div style="background-color: #f1f5f9; border: 1px dashed #cbd5e1; border-radius: 12px; padding: 20px; text-align: center; margin: 25px 0;">
@@ -6508,22 +6516,23 @@ Ufficio dell'Anagrafe Federale del New World State / Federal Civil Registry Depa
                 </div>
                 
                 <p style="font-size: 12px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 15px; margin-top: 25px; line-height: 1.5;">
-                  <strong>[IT]</strong> Se non hai richiesto questa password, ignora questa comunicazione. Il tuo codice identificativo controlla in modo sicuro l'accesso al tuo voto diretto.<br/>
-                  <strong>[EN]</strong> If you did not request this passcode, please ignore this email. Your sovereign identity code securely controls access to your direct voting features.
+                  <strong>[IT]</strong> Se non hai richiesto questa password, ignora questa comunicazione.<br/>
+                  <strong>[EN]</strong> If you did not request this passcode, please ignore this email.
                 </p>
               </div>
             `;
             await sendLocalSmtpEmail({
               to: userEmail.trim(),
-              subject: 'Password Temporanea - Democrazia Diretta / Temporary OTP Passcode - Direct Democracy New World State',
+              subject: 'Codice di Accesso Unico - New World State / Temporary OTP Passcode',
               html: emailHtml
             });
             console.log(`[SMTP-OTP] Spedita pass temporanea via email a: ${userEmail}`);
           } catch (mErr: any) {
             console.error('[SMTP-OTP-ERROR]', mErr.message);
-            // Se l'invio via email non riesce, ripristina la password precedente
-            if (cit.password) {
+            if (!otpStoredSeparately && cit.password) {
               await dbPool.query('UPDATE citizens SET password = $1 WHERE id = $2', [cit.password, cit.id]);
+            } else if (otpStoredSeparately) {
+              await dbPool.query('UPDATE citizens SET otp_code = NULL, otp_expires_at = NULL WHERE id = $1', [cit.id]).catch(() => {});
             }
             return res.status(502).json({
               success: false,
@@ -6534,16 +6543,25 @@ Ufficio dell'Anagrafe Federale del New World State / Federal Civil Registry Depa
           return res.json({
             success: true,
             mode: 'temp-email',
+            channel: 'email',
             email: userEmail,
+            maskedTarget: userEmail.replace(/(.{2})(.*)(@.*)/, '$1***$3'),
             message: 'Abbiamo generato e inviato una password temporanea alla tua casella e-mail registrata. Controlla la posta!'
           });
 
         } else if (inputIsPhone || (!hasEmail && userPhone)) {
           // Flusso Password Temporanea via TELEFONO / SMS
           const tempPassword = 'SMS-' + Math.floor(100000 + Math.random() * 900000);
-          
-          // Aggiorna la password nel database
-          await dbPool.query('UPDATE citizens SET password = $1 WHERE id = $2', [tempPassword, cit.id]);
+          try {
+            await dbPool.query('ALTER TABLE citizens ADD COLUMN IF NOT EXISTS otp_code TEXT');
+            await dbPool.query('ALTER TABLE citizens ADD COLUMN IF NOT EXISTS otp_expires_at TIMESTAMP WITH TIME ZONE');
+            await dbPool.query(
+              `UPDATE citizens SET otp_code = $1, otp_expires_at = NOW() + INTERVAL '15 minutes' WHERE id = $2`,
+              [tempPassword, cit.id]
+            );
+          } catch {
+            await dbPool.query('UPDATE citizens SET password = $1 WHERE id = $2', [tempPassword, cit.id]);
+          }
 
           console.log(`[SMS-OTP-SIMULATOR] Codice temporaneo generato per ${userPhone}: ${tempPassword}`);
 
@@ -6556,11 +6574,13 @@ Ufficio dell'Anagrafe Federale del New World State / Federal Civil Registry Depa
           });
 
         } else {
-          // Flusso password standard
+          // Flusso password standard (o fallback)
           return res.json({
             success: true,
             mode: 'standard',
-            message: 'Riconosciuto utente standard. Procedi ad inserire la tua password.'
+            email: hasEmail ? userEmail : undefined,
+            maskedTarget: hasEmail ? userEmail.replace(/(.{2})(.*)(@.*)/, '$1***$3') : undefined,
+            message: 'Riconosciuto cittadino. Inserisci la tua password oppure richiedi un codice temporaneo via email.'
           });
         }
       } catch (err: any) {
@@ -6582,13 +6602,27 @@ Ufficio dell'Anagrafe Federale del New World State / Federal Civil Registry Depa
 
       try {
         const uppercaseVal = String(usernameOrCode).trim().toUpperCase();
-        // Cerca cittadino con match case-insensitive su citizenCode, username o email
-        const qRes = await dbPool.query(
-          `SELECT * FROM citizens WHERE 
-            (UPPER("citizenCode") = $1 OR UPPER(username) = $1 OR UPPER(email) = $1)
-            AND password = $2`,
-          [uppercaseVal, password]
-        );
+        const secretInput = String(password).trim();
+        // Cerca cittadino con match case-insensitive su citizenCode, username o email (supporta password permanente o OTP)
+        let qRes;
+        try {
+          qRes = await dbPool.query(
+            `SELECT * FROM citizens WHERE 
+              (UPPER("citizenCode") = $1 OR UPPER(username) = $1 OR UPPER(email) = $1)
+              AND (
+                password = $2
+                OR (otp_code IS NOT NULL AND otp_code = $2 AND (otp_expires_at IS NULL OR otp_expires_at > NOW()))
+              )`,
+            [uppercaseVal, secretInput]
+          );
+        } catch {
+          qRes = await dbPool.query(
+            `SELECT * FROM citizens WHERE 
+              (UPPER("citizenCode") = $1 OR UPPER(username) = $1 OR UPPER(email) = $1)
+              AND password = $2`,
+            [uppercaseVal, secretInput]
+          );
+        }
 
         if (qRes.rows.length === 0) {
           return res.status(401).json({ 
@@ -6601,8 +6635,12 @@ Ufficio dell'Anagrafe Federale del New World State / Federal Civil Registry Depa
         if (cit.status !== 'approved') {
           return res.status(401).json({ 
             success: false, 
-            message: 'Il tuo profilo di cittadinanza è in stato "' + (cit.status || 'pending') + '". Solo i cittadini approvati possono accedere al voto della Democrazia Normativa.' 
+            message: 'Il tuo profilo di cittadinanza è in stato "' + (cit.status || 'pending') + '". Solo i cittadini approvati possono accedere.' 
           });
+        }
+
+        if (cit.otp_code && cit.otp_code === secretInput) {
+          await dbPool.query('UPDATE citizens SET otp_code = NULL, otp_expires_at = NULL WHERE id = $1', [cit.id]).catch(() => {});
         }
 
         const citizenPayload = {
