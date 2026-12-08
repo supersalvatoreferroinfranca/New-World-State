@@ -13,10 +13,11 @@ export interface SharedCitizenSession {
 }
 
 const STORAGE_KEY = 'nws_democracy_citizen';
+const TOKEN_STORAGE_KEY = 'nws_democracy_token';
 const SESSION_EVENT = 'nws_unified_session_changed';
 const LEGACY_CITIZEN_EVENT = 'nws_citizen_updated';
 
-// Signed Bearer session token lives strictly in JS memory (never written to web storage).
+// Signed Bearer session token cached in memory and persisted in web storage to remember device login across tabs and reloads.
 let inMemoryToken: string | null = null;
 let lastKnownCitizenId: number | null = null;
 
@@ -34,6 +35,15 @@ export function readStoredCitizen(): SharedCitizenSession | null {
 }
 
 export function getCitizenSessionToken(): string | null {
+  if (typeof window === 'undefined') return inMemoryToken;
+  if (inMemoryToken) return inMemoryToken;
+  try {
+    const storedToken = localStorage.getItem(TOKEN_STORAGE_KEY) || sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    if (storedToken) {
+      inMemoryToken = storedToken;
+      return storedToken;
+    }
+  } catch {}
   return inMemoryToken;
 }
 
@@ -51,11 +61,20 @@ export function setUnifiedCitizenSession(
     const serialized = JSON.stringify(citizen);
     sessionStorage.setItem(STORAGE_KEY, serialized);
     localStorage.setItem(STORAGE_KEY, serialized);
-  }
-  if (token !== undefined) {
+
+    if (token !== undefined) {
+      if (token) {
+        sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+        localStorage.setItem(TOKEN_STORAGE_KEY, token);
+        inMemoryToken = token;
+      } else {
+        sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+        inMemoryToken = null;
+      }
+    }
+  } else if (token !== undefined) {
     inMemoryToken = token || null;
-  } else if (lastKnownCitizenId !== citizen.id) {
-    inMemoryToken = null;
   }
   lastKnownCitizenId = citizen.id;
   notifySessionListeners();
@@ -63,6 +82,10 @@ export function setUnifiedCitizenSession(
 
 export function clearCitizenSessionToken(): void {
   inMemoryToken = null;
+  if (typeof window !== 'undefined') {
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
   notifySessionListeners();
 }
 
@@ -72,6 +95,8 @@ export function clearUnifiedCitizenSession(): void {
   if (typeof window !== 'undefined') {
     sessionStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(STORAGE_KEY);
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
   }
   notifySessionListeners();
 }
