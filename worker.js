@@ -7,12 +7,233 @@
 import { connect } from 'cloudflare:sockets';
 import { FALLBACK_ARTICLES, FALLBACK_INDEX_HTML } from './worker_assets.js';
 
+const MONDIAL_BARTER_CATEGORIES = [
+  'Cibo & Agricoltura',
+  'Servizi & Consulenze',
+  'Beni & Artigianato',
+  'Cultura & Formazione',
+  'Aiuto Reciproco',
+  'Altro Baratto Solidale'
+];
+const MONDIAL_MAX_PIN_ATTEMPTS = 5;
+const MONDIAL_PIN_LOCK_MINUTES = 15;
+let workerEphemeralSessionSecret = null;
+let workerMondialTablesReady = false;
+
+function bytesToHex(bytes) {
+  return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function bytesToBase64Url(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToBytes(b64u) {
+  const padded = b64u.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64u.length + 3) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function getWorkerSessionSecret(env) {
+  const configured = env && env.SESSION_SECRET ? String(env.SESSION_SECRET).trim() : '';
+  if (configured.length >= 16) return configured;
+  if (!workerEphemeralSessionSecret) {
+    const rnd = new Uint8Array(32);
+    crypto.getRandomValues(rnd);
+    workerEphemeralSessionSecret = bytesToHex(rnd);
+  }
+  return workerEphemeralSessionSecret;
+}
+
+async function signWorkerCitizenToken(cit, env) {
+  const enc = new TextEncoder();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload = {
+    sub: Number(cit.id),
+    code: String(cit.citizenCode || cit.username || `NWS-CIT-${cit.id}`).trim().toUpperCase(),
+    status: String(cit.status || 'approved'),
+    iat: nowSec,
+    exp: nowSec + 60 * 60 * 24
+  };
+  const encodedPayload = bytesToBase64Url(enc.encode(JSON.stringify(payload)));
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(getWorkerSessionSecret(env)),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sigBuf = await crypto.subtle.sign('HMAC', key, enc.encode(encodedPayload));
+  const encodedSig = bytesToBase64Url(new Uint8Array(sigBuf));
+  return `${encodedPayload}.${encodedSig}`;
+}
+
+async function verifyWorkerCitizenToken(request, env) {
+  const authHeader = request.headers.get('Authorization') || request.headers.get('authorization');
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+
+  const encodedPayload = token.slice(0, dotIdx);
+  const encodedSig = token.slice(dotIdx + 1);
+  if (!encodedPayload || !encodedSig) return null;
+
+  try {
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(getWorkerSessionSecret(env)),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const sigBytes = base64UrlToBytes(encodedSig);
+    const ok = await crypto.subtle.verify('HMAC', key, sigBytes, enc.encode(encodedPayload));
+    if (!ok) return null;
+
+    const payloadBytes = base64UrlToBytes(encodedPayload);
+    const parsed = JSON.parse(new TextDecoder().decode(payloadBytes));
+    if (!parsed || !parsed.sub || !parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function deriveWorkerPinHex(pin, saltHex) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: enc.encode(saltHex), iterations: 100000, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return bytesToHex(new Uint8Array(bits));
+}
+
+async function legacyWorkerSha256Hex(pin) {
+  const enc = new TextEncoder();
+  const digest = await crypto.subtle.digest('SHA-256', enc.encode(pin + '_nws_mondial_salt_2026'));
+  return bytesToHex(new Uint8Array(digest));
+}
+
+function constantTimeHexMatch(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function createWorkerSaltedPin(pin) {
+  const rnd = new Uint8Array(16);
+  crypto.getRandomValues(rnd);
+  const pinSalt = bytesToHex(rnd);
+  const derived = await deriveWorkerPinHex(pin.trim(), pinSalt);
+  return {
+    pinHash: `pbkdf2$${pinSalt}$${derived}`,
+    pinSalt
+  };
+}
+
+async function verifyWorkerPinRow(pin, row) {
+  const clean = (pin || '').trim();
+  const storedHash = row && row.pin_hash ? String(row.pin_hash) : '';
+  if (!storedHash || !clean) return { valid: false, needsUpgrade: false };
+
+  if (storedHash.startsWith('pbkdf2$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 3) return { valid: false, needsUpgrade: false };
+    const candidateHex = await deriveWorkerPinHex(clean, parts[1]);
+    return { valid: constantTimeHexMatch(candidateHex, parts[2]), needsUpgrade: false };
+  }
+
+  if (row.pin_salt) {
+    const candidateHex = await deriveWorkerPinHex(clean, String(row.pin_salt));
+    return { valid: constantTimeHexMatch(candidateHex, storedHash), needsUpgrade: false };
+  }
+
+  const legacyHex = await legacyWorkerSha256Hex(clean);
+  const valid = constantTimeHexMatch(legacyHex, storedHash);
+  return { valid, needsUpgrade: valid };
+}
+
+function maskCitizenCodeWorker(code) {
+  if (!code) return 'NWS-***';
+  const clean = String(code).trim();
+  if (clean.toUpperCase().includes('SYSTEM') || clean.toUpperCase().includes('SISTEMA')) {
+    return 'FONDO SOLIDALE NWS';
+  }
+  if (clean.length <= 6) {
+    return clean.slice(0, 2) + '***' + clean.slice(-1);
+  }
+  return clean.slice(0, 4) + '***' + clean.slice(-4);
+}
+
+function randomMondialTxHash(tag = '') {
+  const rnd = new Uint8Array(tag ? 6 : 8);
+  crypto.getRandomValues(rnd);
+  const hex = bytesToHex(rnd).toUpperCase();
+  return tag ? `TX-Ɱ-${tag}-${hex}` : `TX-Ɱ-${hex}`;
+}
+
+function mapWorkerTxRow(r) {
+  return {
+    id: r.id,
+    tx_hash: r.tx_hash,
+    sender_citizen_id: r.sender_citizen_id,
+    sender_code: r.sender_code,
+    sender_name: r.sender_name || 'Cittadino NWS',
+    receiver_citizen_id: r.receiver_citizen_id,
+    receiver_code: r.receiver_code,
+    receiver_name: r.receiver_name || 'Cittadino NWS',
+    amount: parseFloat(r.amount),
+    category: r.category,
+    description: r.description,
+    idempotency_key: r.idempotency_key || null,
+    listing_id: r.listing_id ? Number(r.listing_id) : null,
+    status: r.status,
+    created_at: r.created_at
+  };
+}
+
+function mapWorkerListingRow(r) {
+  return {
+    id: Number(r.id),
+    seller_citizen_id: Number(r.seller_citizen_id),
+    seller_code: r.seller_code,
+    seller_name: r.seller_name,
+    title: r.title,
+    description: r.description,
+    category: r.category,
+    listing_type: r.listing_type,
+    price_mondial: parseFloat(r.price_mondial),
+    is_recurring: Boolean(r.is_recurring),
+    location_hint: r.location_hint || null,
+    status: r.status,
+    created_at: r.created_at,
+    updated_at: r.updated_at
+  };
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const corsHeaders = {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Password, Accept, Origin, X-Requested-With',
     };
 
@@ -6571,20 +6792,25 @@ Rispondi ESCLUSIVAMENTE con un JSON valido con questi campi:
             });
           }
 
+          const citizenPayload = {
+            id: cit.id,
+            firstName: cit.firstName || cit.firstname,
+            surname: cit.surname,
+            username: cit.username,
+            email: cit.email,
+            citizenCode: cit.citizenCode || cit.citizencode || cit.citizen_code,
+            status: cit.status || 'approved',
+            isAmbassador: !!(cit.isAmbassador || cit.isambassador),
+            isPeacekeeper: !!(cit.isPeacekeeper || cit.ispeacekeeper),
+            operationalRole: cit.operationalRole || cit.operationalrole || null,
+            isAdmin: !!(cit.isAdmin || cit.isadmin)
+          };
+          const token = await signWorkerCitizenToken(citizenPayload, env);
+
           return new Response(JSON.stringify({
             success: true,
-            citizen: {
-              id: cit.id,
-              firstName: cit.firstName || cit.firstname,
-              surname: cit.surname,
-              username: cit.username,
-              email: cit.email,
-              citizenCode: cit.citizenCode || cit.citizencode || cit.citizen_code,
-              isAmbassador: !!(cit.isAmbassador || cit.isambassador),
-              isPeacekeeper: !!(cit.isPeacekeeper || cit.ispeacekeeper),
-              operationalRole: cit.operationalRole || cit.operationalrole || null,
-              isAdmin: !!(cit.isAdmin || cit.isadmin)
-            }
+            token,
+            citizen: citizenPayload
           }), {
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
@@ -8058,10 +8284,915 @@ Genera una risposta in formato JSON con questi due campi:
           console.error('[EMAIL] Errore riscontrato durante la spedizione delle email in registrazione:', mailErr);
         }
 
+        // Collegamento automatico eventuale referral Mondial durante registrazione diretta su Worker
+        try {
+          const refCodeRaw = body?.referralCode;
+          if (refCodeRaw && citizenId) {
+            const cleanRef = String(refCodeRaw).trim().toUpperCase();
+            const refCitRows = await queryDb(
+              `SELECT id FROM citizens WHERE UPPER("citizenCode") = $1 OR UPPER(username) = $1 LIMIT 1`,
+              [cleanRef]
+            );
+            if (refCitRows.length > 0 && Number(refCitRows[0].id) !== Number(citizenId)) {
+              const referrerId = Number(refCitRows[0].id);
+              await queryDb(
+                `CREATE TABLE IF NOT EXISTS nws_citizen_referrals (
+                  id SERIAL PRIMARY KEY,
+                  referrer_citizen_id INT NOT NULL,
+                  referred_citizen_id INT UNIQUE NOT NULL,
+                  created_at TIMESTAMPTZ DEFAULT NOW()
+                )`
+              );
+              await queryDb(
+                `INSERT INTO nws_citizen_referrals (referrer_citizen_id, referred_citizen_id)
+                 VALUES ($1, $2) ON CONFLICT (referred_citizen_id) DO NOTHING`,
+                [referrerId, Number(citizenId)]
+              );
+            }
+          }
+        } catch (refErr) {
+          console.warn('[WORKER-REGISTER-REF-WARN]', refErr.message);
+        }
+
         return new Response(JSON.stringify({ success: true, id: citizenId }), { 
           status: 201, 
           headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
         });
+      }
+
+      // =========================================================================
+      // ROTTE CIRCUITO MONDIAL (Ɱ) & BACHECA BARATTO SOLIDALE (NEON HTTP)
+      // =========================================================================
+      if (url.pathname.startsWith('/api/mondial/')) {
+        const jsonResponse = (payload, status = 200) =>
+          new Response(JSON.stringify(payload), {
+            status,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+          });
+
+        const queryDbStrict = async (sqlQuery, params = []) => {
+          if (!env || !env.DATABASE_URL) {
+            throw new Error('DATABASE_URL non configurata sul Worker Cloudflare.');
+          }
+          return await queryDb(sqlQuery, params);
+        };
+
+        const ensureMondialTablesWorker = async () => {
+          if (workerMondialTablesReady) return;
+          await queryDbStrict(`
+            CREATE TABLE IF NOT EXISTS nws_mondial_wallets (
+              id SERIAL PRIMARY KEY,
+              citizen_id INT UNIQUE,
+              citizen_code TEXT NOT NULL UNIQUE,
+              balance NUMERIC(14,2) DEFAULT 5000.00,
+              pin_hash TEXT,
+              pin_salt TEXT,
+              pin_failed_attempts INT DEFAULT 0,
+              pin_locked_until TIMESTAMPTZ,
+              referral_count INT DEFAULT 0,
+              referral_bonus_awarded BOOLEAN DEFAULT FALSE,
+              created_at TIMESTAMPTZ DEFAULT NOW(),
+              updated_at TIMESTAMPTZ DEFAULT NOW()
+            )
+          `);
+          await queryDbStrict(`ALTER TABLE nws_mondial_wallets ADD COLUMN IF NOT EXISTS pin_salt TEXT`);
+          await queryDbStrict(`ALTER TABLE nws_mondial_wallets ADD COLUMN IF NOT EXISTS pin_failed_attempts INT DEFAULT 0`);
+          await queryDbStrict(`ALTER TABLE nws_mondial_wallets ADD COLUMN IF NOT EXISTS pin_locked_until TIMESTAMPTZ`);
+          await queryDbStrict(`CREATE INDEX IF NOT EXISTS idx_mondial_wallets_code ON nws_mondial_wallets(LOWER(citizen_code))`);
+
+          await queryDbStrict(`
+            CREATE TABLE IF NOT EXISTS nws_mondial_transactions (
+              id SERIAL PRIMARY KEY,
+              tx_hash VARCHAR(64) UNIQUE NOT NULL,
+              sender_citizen_id INT,
+              sender_code TEXT NOT NULL,
+              sender_name TEXT,
+              receiver_citizen_id INT,
+              receiver_code TEXT NOT NULL,
+              receiver_name TEXT,
+              amount NUMERIC(14,2) NOT NULL,
+              category VARCHAR(60) NOT NULL,
+              description TEXT NOT NULL,
+              idempotency_key VARCHAR(80),
+              listing_id INT,
+              status VARCHAR(20) DEFAULT 'completed',
+              created_at TIMESTAMPTZ DEFAULT NOW()
+            )
+          `);
+          await queryDbStrict(`ALTER TABLE nws_mondial_transactions ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(80)`);
+          await queryDbStrict(`ALTER TABLE nws_mondial_transactions ADD COLUMN IF NOT EXISTS listing_id INT`);
+          await queryDbStrict(`CREATE UNIQUE INDEX IF NOT EXISTS idx_mondial_tx_idempotency ON nws_mondial_transactions(idempotency_key) WHERE idempotency_key IS NOT NULL`);
+          await queryDbStrict(`CREATE INDEX IF NOT EXISTS idx_mondial_tx_sender ON nws_mondial_transactions(sender_code)`);
+          await queryDbStrict(`CREATE INDEX IF NOT EXISTS idx_mondial_tx_receiver ON nws_mondial_transactions(receiver_code)`);
+          await queryDbStrict(`CREATE INDEX IF NOT EXISTS idx_mondial_tx_created ON nws_mondial_transactions(created_at DESC)`);
+
+          await queryDbStrict(`
+            CREATE TABLE IF NOT EXISTS nws_citizen_referrals (
+              id SERIAL PRIMARY KEY,
+              referrer_citizen_id INT NOT NULL,
+              referred_citizen_id INT UNIQUE NOT NULL,
+              created_at TIMESTAMPTZ DEFAULT NOW()
+            )
+          `);
+          await queryDbStrict(`CREATE INDEX IF NOT EXISTS idx_cit_referrals_referrer ON nws_citizen_referrals(referrer_citizen_id)`);
+
+          await queryDbStrict(`
+            CREATE TABLE IF NOT EXISTS nws_mondial_listings (
+              id SERIAL PRIMARY KEY,
+              seller_citizen_id INT NOT NULL,
+              seller_code TEXT NOT NULL,
+              seller_name TEXT NOT NULL,
+              title VARCHAR(120) NOT NULL,
+              description TEXT NOT NULL,
+              category VARCHAR(60) NOT NULL,
+              listing_type VARCHAR(20) NOT NULL DEFAULT 'offerta',
+              price_mondial NUMERIC(14,2) NOT NULL,
+              is_recurring BOOLEAN DEFAULT FALSE,
+              location_hint VARCHAR(120),
+              status VARCHAR(20) NOT NULL DEFAULT 'active',
+              created_at TIMESTAMPTZ DEFAULT NOW(),
+              updated_at TIMESTAMPTZ DEFAULT NOW()
+            )
+          `);
+          await queryDbStrict(`CREATE INDEX IF NOT EXISTS idx_mondial_listings_status ON nws_mondial_listings(status)`);
+          await queryDbStrict(`CREATE INDEX IF NOT EXISTS idx_mondial_listings_category ON nws_mondial_listings(category)`);
+          await queryDbStrict(`CREATE INDEX IF NOT EXISTS idx_mondial_listings_seller ON nws_mondial_listings(seller_citizen_id)`);
+          await queryDbStrict(`CREATE INDEX IF NOT EXISTS idx_mondial_listings_created ON nws_mondial_listings(created_at DESC)`);
+
+          workerMondialTablesReady = true;
+        };
+
+        const requireApprovedWorkerCitizen = async () => {
+          const tokenPayload = await verifyWorkerCitizenToken(request, env);
+          if (!tokenPayload) {
+            return {
+              error: jsonResponse({
+                success: false,
+                code: 'SESSION_REQUIRED',
+                message: 'Sessione cittadino mancante o scaduta. Effettua nuovamente l\'accesso per sbloccare il portafoglio.'
+              }, 401)
+            };
+          }
+
+          const citRows = await queryDbStrict(
+            `SELECT id, "citizenCode", "firstName", surname, username, status FROM citizens WHERE id = $1 LIMIT 1`,
+            [Number(tokenPayload.sub)]
+          );
+          if (citRows.length === 0 || citRows[0].status !== 'approved') {
+            return {
+              error: jsonResponse({
+                success: false,
+                message: 'Solo i cittadini censiti e approvati nell\'Anagrafe Sovrana possono operare sul circuito Mondial.'
+              }, 403)
+            };
+          }
+
+          const cit = citRows[0];
+          const code = String(cit.citizenCode || cit.citizencode || cit.citizen_code || cit.username || tokenPayload.code || `NWS-CIT-${cit.id}`).trim().toUpperCase();
+          const name = `${cit.firstName || cit.firstname || ''} ${cit.surname || ''}`.trim() || cit.username || 'Cittadino Sovrano';
+          return { citizen: { id: Number(cit.id), code, name } };
+        };
+
+        const recordWorkerPinFail = async (walletId, currentAttempts) => {
+          const nextAttempts = (currentAttempts || 0) + 1;
+          if (nextAttempts >= MONDIAL_MAX_PIN_ATTEMPTS) {
+            await queryDbStrict(
+              `UPDATE nws_mondial_wallets
+               SET pin_failed_attempts = $1,
+                   pin_locked_until = NOW() + ($2 || ' minutes')::INTERVAL,
+                   updated_at = NOW()
+               WHERE id = $3`,
+              [nextAttempts, String(MONDIAL_PIN_LOCK_MINUTES), walletId]
+            );
+          } else {
+            await queryDbStrict(
+              `UPDATE nws_mondial_wallets SET pin_failed_attempts = $1, updated_at = NOW() WHERE id = $2`,
+              [nextAttempts, walletId]
+            );
+          }
+          return nextAttempts;
+        };
+
+        const assertWorkerPinNotLocked = (walletRow) => {
+          if (walletRow.pin_locked_until) {
+            const lockedMs = new Date(walletRow.pin_locked_until).getTime();
+            if (!isNaN(lockedMs) && lockedMs > Date.now()) {
+              const remMin = Math.max(1, Math.ceil((lockedMs - Date.now()) / 60000));
+              throw new Error(`PIN temporaneamente bloccato dopo troppi tentativi errati. Riprova tra ${remMin} ${remMin === 1 ? 'minuto' : 'minuti'}.`);
+            }
+          }
+        };
+
+        const runWorkerAtomicSettlement = async ({ authCitizen, receiverCode, amount, category, description, pin, idempotencyKey, listingId }) => {
+          const cleanIdemp = idempotencyKey ? String(idempotencyKey).trim().slice(0, 80) : null;
+
+          if (cleanIdemp) {
+            const exRows = await queryDbStrict(
+              `SELECT * FROM nws_mondial_transactions WHERE idempotency_key = $1 LIMIT 1`,
+              [cleanIdemp]
+            );
+            if (exRows.length > 0) {
+              const exTx = exRows[0];
+              if (Number(exTx.sender_citizen_id) !== Number(authCitizen.id)) {
+                throw new Error('Chiave di idempotenza associata ad un altro cittadino.');
+              }
+              const balRows = await queryDbStrict(
+                `SELECT balance FROM nws_mondial_wallets WHERE citizen_id = $1 LIMIT 1`,
+                [authCitizen.id]
+              );
+              return {
+                success: true,
+                transaction: mapWorkerTxRow(exTx),
+                newBalance: parseFloat(balRows[0]?.balance || '0'),
+                idempotentReplay: true
+              };
+            }
+          }
+
+          let effectiveReceiverCode = String(receiverCode || '').trim().toUpperCase();
+          let effectiveAmount = Number(amount);
+          let effectiveCategory = category;
+          let effectiveDescription = String(description || '').trim();
+          let targetListing = null;
+
+          if (listingId) {
+            const lRows = await queryDbStrict(`SELECT * FROM nws_mondial_listings WHERE id = $1 LIMIT 1`, [Number(listingId)]);
+            if (lRows.length === 0) throw new Error('Annuncio non trovato nella Bacheca Baratto.');
+            targetListing = lRows[0];
+            if (targetListing.status !== 'active') throw new Error('Questo annuncio non è più attivo o è già stato completato.');
+            if (targetListing.listing_type !== 'offerta') throw new Error('Per le richieste di baratto invia una proposta P2P al richiedente.');
+            if (Number(targetListing.seller_citizen_id) === Number(authCitizen.id)) throw new Error('Non puoi acquistare il tuo stesso annuncio.');
+            effectiveReceiverCode = String(targetListing.seller_code || '').trim().toUpperCase();
+            effectiveAmount = parseFloat(targetListing.price_mondial);
+            effectiveCategory = targetListing.category;
+            effectiveDescription = `Scambio Bacheca #${targetListing.id}: ${targetListing.title}`.slice(0, 240);
+          }
+
+          if (isNaN(effectiveAmount) || effectiveAmount <= 0 || effectiveAmount > 1000000) {
+            throw new Error('Importo di baratto non valido: deve essere compreso tra 0,01 e 1.000.000 Ɱ.');
+          }
+          if (!effectiveDescription || effectiveDescription.length < 3) {
+            throw new Error('La causale del baratto (descrizione del bene o servizio) è obbligatoria.');
+          }
+          if (!effectiveCategory || !MONDIAL_BARTER_CATEGORIES.includes(effectiveCategory)) {
+            throw new Error('Seleziona una categoria di baratto valida.');
+          }
+          if (!effectiveReceiverCode) {
+            throw new Error('Specificare il codice cittadino destinatario.');
+          }
+          if (authCitizen.code === effectiveReceiverCode) {
+            throw new Error('Non è possibile trasferire Mondial a se stessi.');
+          }
+
+          // 1. Verifica mittente e PIN obbligatorio
+          const senderRows = await queryDbStrict(
+            `SELECT * FROM nws_mondial_wallets WHERE citizen_id = $1 LIMIT 1`,
+            [authCitizen.id]
+          );
+          if (senderRows.length === 0) throw new Error('Portafoglio del mittente non trovato.');
+          const senderRow = senderRows[0];
+
+          if (!senderRow.pin_hash) {
+            throw new Error('Devi prima impostare il PIN dispositivo (4–6 cifre) prima di autorizzare pagamenti.');
+          }
+          assertWorkerPinNotLocked(senderRow);
+
+          if (!pin || !String(pin).trim()) {
+            throw new Error('PIN di sicurezza obbligatorio per autorizzare l\'operazione.');
+          }
+
+          const { valid: pinOk, needsUpgrade } = await verifyWorkerPinRow(String(pin), senderRow);
+          if (!pinOk) {
+            const nextCount = await recordWorkerPinFail(senderRow.id, senderRow.pin_failed_attempts || 0);
+            const remaining = Math.max(0, MONDIAL_MAX_PIN_ATTEMPTS - nextCount);
+            throw new Error(
+              remaining > 0
+                ? `PIN di sicurezza non corretto (${remaining} ${remaining === 1 ? 'tentativo rimasto' : 'tentativi rimasti'}).`
+                : `PIN temporaneamente bloccato per ${MONDIAL_PIN_LOCK_MINUTES} minuti dopo ${MONDIAL_MAX_PIN_ATTEMPTS} tentativi errati.`
+            );
+          }
+
+          if (needsUpgrade) {
+            const upgraded = await createWorkerSaltedPin(String(pin));
+            await queryDbStrict(
+              `UPDATE nws_mondial_wallets SET pin_hash = $1, pin_salt = $2 WHERE id = $3`,
+              [upgraded.pinHash, upgraded.pinSalt, senderRow.id]
+            );
+          }
+
+          if (parseFloat(senderRow.balance) < effectiveAmount) {
+            throw new Error(`Saldo insufficiente: disponi di ${parseFloat(senderRow.balance).toFixed(2)} Ɱ ma l'importo richiesto è ${effectiveAmount.toFixed(2)} Ɱ.`);
+          }
+
+          // 2. Verifica destinatario censito e approvato
+          const recCitRows = await queryDbStrict(
+            `SELECT id, "citizenCode", "firstName", surname, username, status
+             FROM citizens
+             WHERE UPPER("citizenCode") = $1 OR UPPER(username) = $1
+             LIMIT 1`,
+            [effectiveReceiverCode]
+          );
+          if (recCitRows.length === 0 || recCitRows[0].status !== 'approved') {
+            throw new Error('Il destinatario indicato non risulta un cittadino censito e approvato nell\'Anagrafe Sovrana.');
+          }
+          const recCit = recCitRows[0];
+          const receiverCitizenId = Number(recCit.id);
+          if (receiverCitizenId === authCitizen.id) {
+            throw new Error('Non è possibile trasferire Mondial a se stessi.');
+          }
+
+          const canonicalReceiverCode = String(recCit.citizenCode || recCit.citizencode || recCit.citizen_code || recCit.username || effectiveReceiverCode).trim().toUpperCase();
+          const receiverName = `${recCit.firstName || recCit.firstname || ''} ${recCit.surname || ''}`.trim() || recCit.username || 'Cittadino Sovrano';
+
+          // 3. Assicura esistenza wallet destinatario con accredito benvenuto
+          let recWalletRows = await queryDbStrict(
+            `SELECT id FROM nws_mondial_wallets WHERE citizen_id = $1 OR UPPER(citizen_code) = $2 LIMIT 1`,
+            [receiverCitizenId, canonicalReceiverCode]
+          );
+          if (recWalletRows.length === 0) {
+            const insRecWallet = await queryDbStrict(
+              `INSERT INTO nws_mondial_wallets (citizen_id, citizen_code, balance, referral_count)
+               VALUES ($1, $2, 5000.00, 0)
+               ON CONFLICT (citizen_code) DO UPDATE SET citizen_id = COALESCE(nws_mondial_wallets.citizen_id, EXCLUDED.citizen_id)
+               RETURNING id`,
+              [receiverCitizenId, canonicalReceiverCode]
+            );
+            recWalletRows = insRecWallet;
+            await queryDbStrict(
+              `INSERT INTO nws_mondial_transactions
+               (tx_hash, sender_citizen_id, sender_code, sender_name, receiver_citizen_id, receiver_code, receiver_name, amount, category, description, status)
+               VALUES ($1, NULL, 'NWS-SISTEMA', 'Anagrafe Centrale NWS', $2, $3, $4, 5000.00, 'Aiuto Reciproco', 'Accredito di benvenuto istituzionale per la partecipazione al baratto solidale', 'completed')`,
+              [randomMondialTxHash('INIT'), receiverCitizenId, canonicalReceiverCode, receiverName]
+            );
+          }
+          const receiverWalletId = Number(recWalletRows[0].id);
+
+          // 4. Regolamento atomico in una singola istruzione CTE PostgreSQL
+          const txHash = randomMondialTxHash('');
+          const senderCanonicalCode = String(senderRow.citizen_code || authCitizen.code).trim().toUpperCase();
+
+          let settledRows = [];
+          if (listingId) {
+            settledRows = await queryDbStrict(
+              `WITH listing_gate AS (
+                 UPDATE nws_mondial_listings
+                 SET status = CASE WHEN is_recurring THEN status ELSE 'completed' END,
+                     updated_at = NOW()
+                 WHERE id = $15 AND status = 'active' AND listing_type = 'offerta'
+                 RETURNING id
+               ),
+               debit AS (
+                 UPDATE nws_mondial_wallets
+                 SET balance = balance - $1,
+                     pin_failed_attempts = 0,
+                     pin_locked_until = NULL,
+                     updated_at = NOW()
+                 WHERE id = $2 AND balance >= $1 AND EXISTS (SELECT 1 FROM listing_gate)
+                 RETURNING id, balance
+               ),
+               credit AS (
+                 UPDATE nws_mondial_wallets w
+                 SET balance = w.balance + $1,
+                     citizen_id = COALESCE(w.citizen_id, $4),
+                     updated_at = NOW()
+                 FROM debit
+                 WHERE w.id = $3
+                 RETURNING w.id
+               ),
+               tx AS (
+                 INSERT INTO nws_mondial_transactions
+                 (tx_hash, sender_citizen_id, sender_code, sender_name, receiver_citizen_id, receiver_code, receiver_name, amount, category, description, idempotency_key, listing_id, status)
+                 SELECT $5, $6, $7, $8, $4, $9, $10, $1, $11, $12, $13, $14, 'completed'
+                 FROM credit
+                 RETURNING *
+               )
+               SELECT tx.*, (SELECT balance FROM debit) AS sender_new_balance FROM tx`,
+              [
+                effectiveAmount,
+                senderRow.id,
+                receiverWalletId,
+                receiverCitizenId,
+                txHash,
+                authCitizen.id,
+                senderCanonicalCode,
+                authCitizen.name,
+                canonicalReceiverCode,
+                receiverName,
+                effectiveCategory,
+                effectiveDescription,
+                cleanIdemp,
+                Number(listingId),
+                Number(listingId)
+              ]
+            );
+          } else {
+            settledRows = await queryDbStrict(
+              `WITH debit AS (
+                 UPDATE nws_mondial_wallets
+                 SET balance = balance - $1,
+                     pin_failed_attempts = 0,
+                     pin_locked_until = NULL,
+                     updated_at = NOW()
+                 WHERE id = $2 AND balance >= $1
+                 RETURNING id, balance
+               ),
+               credit AS (
+                 UPDATE nws_mondial_wallets w
+                 SET balance = w.balance + $1,
+                     citizen_id = COALESCE(w.citizen_id, $4),
+                     updated_at = NOW()
+                 FROM debit
+                 WHERE w.id = $3
+                 RETURNING w.id
+               ),
+               tx AS (
+                 INSERT INTO nws_mondial_transactions
+                 (tx_hash, sender_citizen_id, sender_code, sender_name, receiver_citizen_id, receiver_code, receiver_name, amount, category, description, idempotency_key, listing_id, status)
+                 SELECT $5, $6, $7, $8, $4, $9, $10, $1, $11, $12, $13, NULL, 'completed'
+                 FROM credit
+                 RETURNING *
+               )
+               SELECT tx.*, (SELECT balance FROM debit) AS sender_new_balance FROM tx`,
+              [
+                effectiveAmount,
+                senderRow.id,
+                receiverWalletId,
+                receiverCitizenId,
+                txHash,
+                authCitizen.id,
+                senderCanonicalCode,
+                authCitizen.name,
+                canonicalReceiverCode,
+                receiverName,
+                effectiveCategory,
+                effectiveDescription,
+                cleanIdemp
+              ]
+            );
+          }
+
+          if (settledRows.length === 0) {
+            throw new Error(listingId ? 'Annuncio non più disponibile o saldo insufficiente.' : 'Saldo insufficiente per completare l\'operazione.');
+          }
+
+          const settled = settledRows[0];
+          let updatedListingObj;
+          if (listingId) {
+            const refreshedL = await queryDbStrict(`SELECT * FROM nws_mondial_listings WHERE id = $1 LIMIT 1`, [Number(listingId)]);
+            if (refreshedL.length > 0) updatedListingObj = mapWorkerListingRow(refreshedL[0]);
+          }
+
+          return {
+            success: true,
+            transaction: mapWorkerTxRow(settled),
+            newBalance: parseFloat(settled.sender_new_balance),
+            listing: updatedListingObj
+          };
+        };
+
+        try {
+          await ensureMondialTablesWorker();
+
+          // GET /api/mondial/wallet
+          if (url.pathname === '/api/mondial/wallet' && request.method === 'GET') {
+            const auth = await requireApprovedWorkerCitizen();
+            if (auth.error) return auth.error;
+            const c = auth.citizen;
+
+            let wRows = await queryDbStrict(
+              `SELECT id, citizen_id, citizen_code, balance, pin_hash, pin_locked_until, referral_count, referral_bonus_awarded, created_at, updated_at
+               FROM nws_mondial_wallets
+               WHERE citizen_id = $1 OR UPPER(citizen_code) = $2
+               LIMIT 1`,
+              [c.id, c.code]
+            );
+
+            let wData;
+            if (wRows.length > 0) {
+              wData = wRows[0];
+              if (!wData.citizen_id) {
+                await queryDbStrict(`UPDATE nws_mondial_wallets SET citizen_id = $1, updated_at = NOW() WHERE id = $2`, [c.id, wData.id]);
+                wData.citizen_id = c.id;
+              }
+            } else {
+              const ins = await queryDbStrict(
+                `INSERT INTO nws_mondial_wallets (citizen_id, citizen_code, balance, referral_count, referral_bonus_awarded)
+                 VALUES ($1, $2, 5000.00, 0, FALSE)
+                 ON CONFLICT (citizen_code) DO UPDATE SET citizen_id = COALESCE(nws_mondial_wallets.citizen_id, EXCLUDED.citizen_id)
+                 RETURNING *`,
+                [c.id, c.code]
+              );
+              wData = ins[0];
+              await queryDbStrict(
+                `INSERT INTO nws_mondial_transactions
+                 (tx_hash, sender_citizen_id, sender_code, sender_name, receiver_citizen_id, receiver_code, receiver_name, amount, category, description, status)
+                 VALUES ($1, NULL, 'NWS-SISTEMA', 'Anagrafe Centrale NWS', $2, $3, $4, 5000.00, 'Aiuto Reciproco', 'Accredito di benvenuto istituzionale per la partecipazione al baratto solidale', 'completed')`,
+                [randomMondialTxHash('INIT'), c.id, wData.citizen_code || c.code, c.name]
+              );
+            }
+
+            const refCountRows = await queryDbStrict(
+              `SELECT COUNT(*) as count FROM nws_citizen_referrals WHERE referrer_citizen_id = $1`,
+              [c.id]
+            );
+            const actualRefCount = parseInt(refCountRows[0]?.count || '0', 10);
+
+            if (actualRefCount >= 50 && !wData.referral_bonus_awarded) {
+              const up = await queryDbStrict(
+                `UPDATE nws_mondial_wallets
+                 SET balance = balance + 5000.00, referral_count = $1, referral_bonus_awarded = TRUE, updated_at = NOW()
+                 WHERE id = $2 AND referral_bonus_awarded = FALSE
+                 RETURNING *`,
+                [actualRefCount, wData.id]
+              );
+              if (up.length > 0) {
+                wData = up[0];
+                await queryDbStrict(
+                  `INSERT INTO nws_mondial_transactions
+                   (tx_hash, sender_citizen_id, sender_code, sender_name, receiver_citizen_id, receiver_code, receiver_name, amount, category, description, status)
+                   VALUES ($1, NULL, 'NWS-SISTEMA', 'Comunità Solidale NWS', $2, $3, $4, 5000.00, 'Aiuto Reciproco', 'Premio Solidale per aver favorito l''adesione di oltre 50 cittadini sovrani', 'completed')`,
+                  [randomMondialTxHash('BONUS'), c.id, wData.citizen_code || c.code, c.name]
+                );
+              }
+            } else if (actualRefCount !== wData.referral_count) {
+              await queryDbStrict(
+                `UPDATE nws_mondial_wallets SET referral_count = $1, updated_at = NOW() WHERE id = $2`,
+                [actualRefCount, wData.id]
+              );
+              wData.referral_count = actualRefCount;
+            }
+
+            const effectiveCode = String(wData.citizen_code || c.code).trim().toUpperCase();
+            const txRows = await queryDbStrict(
+              `SELECT * FROM nws_mondial_transactions
+               WHERE sender_citizen_id = $1 OR receiver_citizen_id = $1 OR UPPER(sender_code) = $2 OR UPPER(receiver_code) = $2
+               ORDER BY created_at DESC
+               LIMIT 60`,
+              [c.id, effectiveCode]
+            );
+
+            return jsonResponse({
+              success: true,
+              wallet: {
+                id: wData.id,
+                citizen_id: wData.citizen_id,
+                citizen_code: effectiveCode,
+                citizen_name: c.name,
+                balance: parseFloat(wData.balance),
+                has_pin: Boolean(wData.pin_hash),
+                pin_locked_until: wData.pin_locked_until || null,
+                referral_count: wData.referral_count || 0,
+                referral_bonus_awarded: Boolean(wData.referral_bonus_awarded),
+                created_at: wData.created_at,
+                updated_at: wData.updated_at
+              },
+              transactions: txRows.map(mapWorkerTxRow)
+            });
+          }
+
+          // POST /api/mondial/set-pin
+          if (url.pathname === '/api/mondial/set-pin' && request.method === 'POST') {
+            const auth = await requireApprovedWorkerCitizen();
+            if (auth.error) return auth.error;
+            const body = await request.json().catch(() => ({}));
+            const cleanPin = String(body.pin || '').trim();
+            if (!/^\d{4,6}$/.test(cleanPin)) {
+              return jsonResponse({ success: false, message: 'Il PIN deve essere composto esclusivamente da 4 a 6 cifre numeriche.' }, 400);
+            }
+
+            const wRows = await queryDbStrict(
+              `SELECT id, pin_hash, pin_salt, pin_failed_attempts, pin_locked_until FROM nws_mondial_wallets WHERE citizen_id = $1 LIMIT 1`,
+              [auth.citizen.id]
+            );
+            if (wRows.length === 0) {
+              return jsonResponse({ success: false, message: 'Portafoglio non trovato.' }, 404);
+            }
+            const wRow = wRows[0];
+
+            if (wRow.pin_hash) {
+              assertWorkerPinNotLocked(wRow);
+              const cur = String(body.currentPin || '').trim();
+              if (!cur) {
+                return jsonResponse({ success: false, message: 'Inserisci il PIN attuale per poterlo modificare.' }, 400);
+              }
+              const { valid } = await verifyWorkerPinRow(cur, wRow);
+              if (!valid) {
+                const nextCount = await recordWorkerPinFail(wRow.id, wRow.pin_failed_attempts || 0);
+                const remaining = Math.max(0, MONDIAL_MAX_PIN_ATTEMPTS - nextCount);
+                return jsonResponse({
+                  success: false,
+                  message: remaining > 0
+                    ? `PIN attuale non corretto (${remaining} ${remaining === 1 ? 'tentativo rimasto' : 'tentativi rimasti'}).`
+                    : `PIN temporaneamente bloccato per ${MONDIAL_PIN_LOCK_MINUTES} minuti.`
+                }, 400);
+              }
+            }
+
+            const { pinHash, pinSalt } = await createWorkerSaltedPin(cleanPin);
+            await queryDbStrict(
+              `UPDATE nws_mondial_wallets
+               SET pin_hash = $1, pin_salt = $2, pin_failed_attempts = 0, pin_locked_until = NULL, updated_at = NOW()
+               WHERE id = $3`,
+              [pinHash, pinSalt, wRow.id]
+            );
+            return jsonResponse({ success: true, message: 'PIN di sicurezza salvato e attivato sul dispositivo.' });
+          }
+
+          // POST /api/mondial/transfer
+          if (url.pathname === '/api/mondial/transfer' && request.method === 'POST') {
+            const auth = await requireApprovedWorkerCitizen();
+            if (auth.error) return auth.error;
+            const body = await request.json().catch(() => ({}));
+
+            const result = await runWorkerAtomicSettlement({
+              authCitizen: auth.citizen,
+              receiverCode: body.receiverCode,
+              amount: body.amount,
+              category: body.category,
+              description: body.description,
+              pin: body.pin,
+              idempotencyKey: body.idempotencyKey
+            });
+            return jsonResponse(result);
+          }
+
+          // GET /api/mondial/public-ledger
+          if (url.pathname === '/api/mondial/public-ledger' && request.method === 'GET') {
+            const limit = Math.min(Math.max(1, parseInt(url.searchParams.get('limit') || '50', 10) || 50), 100);
+            const rows = await queryDbStrict(
+              `SELECT tx_hash, sender_code, receiver_code, amount, category, description, created_at
+               FROM nws_mondial_transactions
+               WHERE status = 'completed'
+               ORDER BY created_at DESC
+               LIMIT $1`,
+              [limit]
+            );
+            return jsonResponse({
+              success: true,
+              ledger: rows.map((r) => ({
+                tx_hash: r.tx_hash,
+                masked_sender: maskCitizenCodeWorker(r.sender_code),
+                masked_receiver: maskCitizenCodeWorker(r.receiver_code),
+                amount: parseFloat(r.amount),
+                category: r.category,
+                description: r.description,
+                created_at: r.created_at
+              }))
+            });
+          }
+
+          // GET /api/mondial/lookup-citizen
+          if (url.pathname === '/api/mondial/lookup-citizen' && request.method === 'GET') {
+            const codeQuery = (url.searchParams.get('code') || '').trim().toUpperCase();
+            if (codeQuery.length < 2) {
+              return jsonResponse({ success: true, found: false });
+            }
+            const rows = await queryDbStrict(
+              `SELECT id, "citizenCode", "firstName", surname, username
+               FROM citizens
+               WHERE (UPPER("citizenCode") = $1 OR UPPER(username) = $1)
+                 AND status = 'approved'
+               LIMIT 1`,
+              [codeQuery]
+            );
+            if (rows.length > 0) {
+              const c = rows[0];
+              const fn = c.firstName || c.firstname || '';
+              const sn = c.surname || '';
+              return jsonResponse({
+                success: true,
+                found: true,
+                citizenCode: String(c.citizenCode || c.citizencode || c.username || codeQuery).trim().toUpperCase(),
+                fullName: `${fn} ${sn}`.trim() || c.username || 'Cittadino Sovrano'
+              });
+            }
+            return jsonResponse({ success: true, found: false });
+          }
+
+          // GET /api/mondial/my-referrals
+          if (url.pathname === '/api/mondial/my-referrals' && request.method === 'GET') {
+            const auth = await requireApprovedWorkerCitizen();
+            if (auth.error) return auth.error;
+
+            const wRows = await queryDbStrict(
+              `SELECT referral_count, referral_bonus_awarded FROM nws_mondial_wallets WHERE citizen_id = $1 LIMIT 1`,
+              [auth.citizen.id]
+            );
+            const bonusAwarded = Boolean(wRows[0]?.referral_bonus_awarded);
+
+            const refRows = await queryDbStrict(
+              `SELECT
+                 c.id,
+                 COALESCE(c."citizenCode", c.username, CONCAT('NWS-CIT-', c.id)) as citizen_code,
+                 CONCAT(COALESCE(c."firstName", ''), ' ', COALESCE(c.surname, '')) as full_name,
+                 c.status,
+                 COALESCE(r.created_at, NOW()) as registered_at
+               FROM nws_citizen_referrals r
+               JOIN citizens c ON c.id = r.referred_citizen_id
+               WHERE r.referrer_citizen_id = $1
+               ORDER BY r.created_at DESC`,
+              [auth.citizen.id]
+            );
+
+            return jsonResponse({
+              success: true,
+              totalCount: refRows.length,
+              target: 50,
+              bonusAwarded,
+              referredCitizens: refRows.map((row) => ({
+                id: row.id,
+                citizenCode: row.citizen_code,
+                fullName: (row.full_name || '').trim() || 'Cittadino Sovrano',
+                status: row.status || 'pending',
+                registeredAt: row.registered_at
+              }))
+            });
+          }
+
+          // POST /api/mondial/register-referral
+          if (url.pathname === '/api/mondial/register-referral' && request.method === 'POST') {
+            const auth = await requireApprovedWorkerCitizen();
+            if (auth.error) return auth.error;
+            const body = await request.json().catch(() => ({}));
+            const referredId = parseInt(body.referredCitizenId, 10);
+            if (!referredId || isNaN(referredId) || referredId === auth.citizen.id) {
+              return jsonResponse({ success: false, message: 'ID cittadino segnalato non valido.' }, 400);
+            }
+            await queryDbStrict(
+              `INSERT INTO nws_citizen_referrals (referrer_citizen_id, referred_citizen_id)
+               VALUES ($1, $2) ON CONFLICT (referred_citizen_id) DO NOTHING`,
+              [auth.citizen.id, referredId]
+            );
+            const cntRows = await queryDbStrict(
+              `SELECT COUNT(*) as count FROM nws_citizen_referrals WHERE referrer_citizen_id = $1`,
+              [auth.citizen.id]
+            );
+            const newCount = parseInt(cntRows[0]?.count || '0', 10);
+            await queryDbStrict(
+              `UPDATE nws_mondial_wallets SET referral_count = $1, updated_at = NOW() WHERE citizen_id = $2`,
+              [newCount, auth.citizen.id]
+            );
+            return jsonResponse({ success: true, referralCount: newCount, bonusEarned: newCount >= 50 });
+          }
+
+          // GET /api/mondial/listings
+          if (url.pathname === '/api/mondial/listings' && request.method === 'GET') {
+            const mine = url.searchParams.get('mine') === 'true';
+            const statusParam = url.searchParams.get('status') || (mine ? 'all' : 'active');
+            const categoryParam = url.searchParams.get('category') || 'all';
+            const typeParam = url.searchParams.get('type') || 'all';
+            const searchParam = (url.searchParams.get('search') || '').trim();
+            const limitParam = Math.min(Math.max(1, parseInt(url.searchParams.get('limit') || '60', 10) || 60), 100);
+
+            const conditions = [];
+            const params = [];
+
+            if (mine) {
+              const auth = await requireApprovedWorkerCitizen();
+              if (auth.error) return auth.error;
+              params.push(auth.citizen.id);
+              conditions.push(`seller_citizen_id = $${params.length}`);
+              if (statusParam !== 'all') {
+                params.push(statusParam);
+                conditions.push(`status = $${params.length}`);
+              } else {
+                conditions.push(`status != 'removed'`);
+              }
+            } else {
+              const targetStatus = statusParam !== 'all' ? statusParam : 'active';
+              params.push(targetStatus);
+              conditions.push(`status = $${params.length}`);
+            }
+
+            if (categoryParam !== 'all') {
+              params.push(categoryParam);
+              conditions.push(`category = $${params.length}`);
+            }
+            if (typeParam !== 'all') {
+              params.push(typeParam);
+              conditions.push(`listing_type = $${params.length}`);
+            }
+            if (searchParam) {
+              params.push(`%${searchParam}%`);
+              conditions.push(`(title ILIKE $${params.length} OR description ILIKE $${params.length} OR seller_name ILIKE $${params.length})`);
+            }
+
+            params.push(limitParam);
+            const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+            const rows = await queryDbStrict(
+              `SELECT * FROM nws_mondial_listings ${whereSql} ORDER BY created_at DESC LIMIT $${params.length}`,
+              params
+            );
+            return jsonResponse({ success: true, listings: rows.map(mapWorkerListingRow) });
+          }
+
+          // POST /api/mondial/listings
+          if (url.pathname === '/api/mondial/listings' && request.method === 'POST') {
+            const auth = await requireApprovedWorkerCitizen();
+            if (auth.error) return auth.error;
+            const body = await request.json().catch(() => ({}));
+
+            const title = String(body.title || '').trim();
+            const description = String(body.description || '').trim();
+            const category = body.category;
+            const listingType = body.listing_type === 'richiesta' ? 'richiesta' : 'offerta';
+            const price = Number(body.price_mondial);
+            const isRecurring = Boolean(body.is_recurring);
+            const locationHint = body.location_hint ? String(body.location_hint).trim().slice(0, 120) : null;
+
+            if (title.length < 3 || title.length > 120) {
+              return jsonResponse({ success: false, message: 'Il titolo dell\'annuncio deve essere compreso tra 3 e 120 caratteri.' }, 400);
+            }
+            if (description.length < 10 || description.length > 1500) {
+              return jsonResponse({ success: false, message: 'La descrizione deve contenere tra 10 e 1500 caratteri.' }, 400);
+            }
+            if (!MONDIAL_BARTER_CATEGORIES.includes(category)) {
+              return jsonResponse({ success: false, message: 'Categoria di baratto non valida.' }, 400);
+            }
+            if (isNaN(price) || price <= 0 || price > 100000) {
+              return jsonResponse({ success: false, message: 'Il prezzo in Mondial deve essere compreso tra 0,01 e 100.000 Ɱ.' }, 400);
+            }
+
+            const insRows = await queryDbStrict(
+              `INSERT INTO nws_mondial_listings
+               (seller_citizen_id, seller_code, seller_name, title, description, category, listing_type, price_mondial, is_recurring, location_hint, status)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'active')
+               RETURNING *`,
+              [auth.citizen.id, auth.citizen.code, auth.citizen.name, title, description, category, listingType, price, isRecurring, locationHint]
+            );
+            return jsonResponse({ success: true, listing: mapWorkerListingRow(insRows[0]) }, 201);
+          }
+
+          // Match /api/mondial/listings/:id/purchase
+          const purchaseMatch = url.pathname.match(/^\/api\/mondial\/listings\/(\d+)\/purchase$/);
+          if (purchaseMatch && request.method === 'POST') {
+            const auth = await requireApprovedWorkerCitizen();
+            if (auth.error) return auth.error;
+            const listingId = parseInt(purchaseMatch[1], 10);
+            const body = await request.json().catch(() => ({}));
+
+            const result = await runWorkerAtomicSettlement({
+              authCitizen: auth.citizen,
+              pin: body.pin,
+              idempotencyKey: body.idempotencyKey,
+              listingId
+            });
+            return jsonResponse(result);
+          }
+
+          // Match /api/mondial/listings/:id (PATCH / DELETE)
+          const itemMatch = url.pathname.match(/^\/api\/mondial\/listings\/(\d+)$/);
+          if (itemMatch && (request.method === 'PATCH' || request.method === 'DELETE')) {
+            const auth = await requireApprovedWorkerCitizen();
+            if (auth.error) return auth.error;
+            const listingId = parseInt(itemMatch[1], 10);
+
+            const existingRows = await queryDbStrict(`SELECT * FROM nws_mondial_listings WHERE id = $1 LIMIT 1`, [listingId]);
+            if (existingRows.length === 0) {
+              return jsonResponse({ success: false, message: 'Annuncio non trovato.' }, 404);
+            }
+            const existing = existingRows[0];
+            if (Number(existing.seller_citizen_id) !== auth.citizen.id) {
+              return jsonResponse({ success: false, message: 'Non hai i permessi per modificare questo annuncio.' }, 403);
+            }
+
+            if (request.method === 'DELETE') {
+              const delRows = await queryDbStrict(
+                `UPDATE nws_mondial_listings SET status = 'removed', updated_at = NOW() WHERE id = $1 AND seller_citizen_id = $2 RETURNING *`,
+                [listingId, auth.citizen.id]
+              );
+              return jsonResponse({ success: true, listing: mapWorkerListingRow(delRows[0]) });
+            }
+
+            const body = await request.json().catch(() => ({}));
+            const nextStatus = body.status || existing.status;
+            if (!['active', 'paused', 'completed', 'removed'].includes(nextStatus)) {
+              return jsonResponse({ success: false, message: 'Stato annuncio non valido.' }, 400);
+            }
+            const nextTitle = body.title !== undefined ? String(body.title).trim() : existing.title;
+            const nextDesc = body.description !== undefined ? String(body.description).trim() : existing.description;
+            const nextCat = body.category || existing.category;
+            const nextPrice = body.price_mondial !== undefined ? Number(body.price_mondial) : parseFloat(existing.price_mondial);
+            const nextRecurring = body.is_recurring !== undefined ? Boolean(body.is_recurring) : Boolean(existing.is_recurring);
+            const nextLocation = body.location_hint !== undefined
+              ? (body.location_hint ? String(body.location_hint).trim().slice(0, 120) : null)
+              : existing.location_hint;
+
+            const updRows = await queryDbStrict(
+              `UPDATE nws_mondial_listings
+               SET title = $1, description = $2, category = $3, price_mondial = $4, is_recurring = $5, location_hint = $6, status = $7, updated_at = NOW()
+               WHERE id = $8 AND seller_citizen_id = $9
+               RETURNING *`,
+              [nextTitle, nextDesc, nextCat, nextPrice, nextRecurring, nextLocation, nextStatus, listingId, auth.citizen.id]
+            );
+            return jsonResponse({ success: true, listing: mapWorkerListingRow(updRows[0]) });
+          }
+
+          return jsonResponse({ success: false, message: 'Endpoint Mondial non trovato.' }, 404);
+        } catch (err) {
+          console.error('[WORKER-MONDIAL-ERR]', err.message);
+          return jsonResponse({ success: false, message: err.message }, 400);
+        }
       }
 
       if (url.pathname.startsWith('/api/')) {

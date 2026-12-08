@@ -1,5 +1,6 @@
 import express from 'express';
 import http from 'http';
+import crypto from 'crypto';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import fs from 'fs';
@@ -41,7 +42,11 @@ import {
   getPublicMondialLedger,
   lookupCitizenByCode,
   registerReferral,
-  getReferralDetails
+  getReferralDetails,
+  getMondialListings,
+  createMondialListing,
+  updateMondialListing,
+  purchaseMondialListing
 } from './src/services/mondialBackend.ts';
 
 const { Pool } = pg;
@@ -150,6 +155,116 @@ async function generateGeminiContentWithFallback(
 
 const isProd = process.env.NODE_ENV === 'production';
 
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+function getSessionSecret(): string {
+  const configured = (process.env.SESSION_SECRET || '').trim();
+  return configured.length >= 16 ? configured : EPHEMERAL_SESSION_SECRET;
+}
+
+function toBase64Url(input: Buffer | string): string {
+  return Buffer.from(input).toString('base64url');
+}
+
+interface CitizenTokenPayload {
+  sub: number;
+  code: string;
+  status: string;
+  iat: number;
+  exp: number;
+}
+
+function signCitizenToken(citizen: { id: number; citizenCode?: string | null; username?: string | null; status?: string | null }): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload: CitizenTokenPayload = {
+    sub: Number(citizen.id),
+    code: String(citizen.citizenCode || citizen.username || `NWS-CIT-${citizen.id}`).trim().toUpperCase(),
+    status: String(citizen.status || 'approved'),
+    iat: nowSec,
+    exp: nowSec + 60 * 60 * 24 // 24 ore
+  };
+  const encodedPayload = toBase64Url(JSON.stringify(payload));
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(encodedPayload).digest('base64url');
+  return `${encodedPayload}.${sig}`;
+}
+
+function verifyCitizenToken(req: express.Request): CitizenTokenPayload | null {
+  const authHeader = req.headers['authorization'];
+  if (!authHeader || typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = authHeader.slice(7).trim();
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+
+  const encodedPayload = token.slice(0, dotIdx);
+  const sig = token.slice(dotIdx + 1);
+  if (!encodedPayload || !sig) return null;
+
+  const expectedSig = crypto.createHmac('sha256', getSessionSecret()).update(encodedPayload).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8')) as CitizenTokenPayload;
+    if (!parsed || !parsed.sub || !parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+const WORKER_PROXY_BASE = 'https://nws-wk.supersalvatoreferroinfranca.workers.dev';
+async function proxyToProductionWorker(req: express.Request, res: express.Response) {
+  const targetUrl = `${WORKER_PROXY_BASE}${req.originalUrl}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const headers: Record<string, string> = {
+      'Accept': 'application/json'
+    };
+    if (req.headers['authorization']) {
+      headers['Authorization'] = String(req.headers['authorization']);
+    }
+    if (req.headers['x-admin-password']) {
+      headers['X-Admin-Password'] = String(req.headers['x-admin-password']);
+    }
+    const hasBody = !['GET', 'HEAD'].includes(req.method.toUpperCase());
+    if (hasBody) {
+      headers['Content-Type'] = 'application/json';
+    }
+
+    const upstream = await fetch(targetUrl, {
+      method: req.method,
+      headers,
+      body: hasBody ? JSON.stringify(req.body || {}) : undefined,
+      signal: controller.signal
+    });
+
+    const text = await upstream.text();
+    try {
+      const json = JSON.parse(text);
+      return res.status(upstream.status).json(json);
+    } catch {
+      return res.status(upstream.status).json({
+        success: false,
+        message: text ? text.slice(0, 200) : `Errore remoto HTTP ${upstream.status}`
+      });
+    }
+  } catch (err: any) {
+    return res.status(502).json({
+      success: false,
+      message: `Impossibile raggiungere il database Neon o il worker remoto: ${err?.message || 'Errore di rete'}`
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 // Initialize PostgreSQL Connection Pool if DATABASE_URL is available
 let dbPool: pg.Pool | null = null;
 if (process.env.DATABASE_URL) {
@@ -182,7 +297,7 @@ if (process.env.DATABASE_URL) {
     console.error('[DB] Failed to initialize PostgreSQL Pool:', err.message);
   }
 } else {
-  console.log('[DB] WARNING: DATABASE_URL is not defined. Falling back to memory storage for admin features.');
+  console.log('[DB] WARNING: DATABASE_URL is not defined. Mondial routes will proxy to Cloudflare Worker when configured.');
 }
 
 // Global process error handlers to prevent unexpected crashes
@@ -1470,26 +1585,46 @@ async function startServer() {
     // CIRCUITO DI SCAMBIO VALORI MONDIAL (Ɱ) - BARATTO SOLIDALE SOVRANO
     // =========================================================================
 
-    // GET /api/mondial/wallet: Recupera o inizializza il wallet del cittadino approvato (5.000 Ɱ benvenuto)
+    async function requireAuthenticatedApprovedCitizen(req: express.Request, res: express.Response) {
+      const tokenPayload = verifyCitizenToken(req);
+      if (!tokenPayload) {
+        res.status(401).json({
+          success: false,
+          code: 'SESSION_REQUIRED',
+          message: 'Sessione cittadino mancante o scaduta. Effettua nuovamente l\'accesso per sbloccare il portafoglio.'
+        });
+        return null;
+      }
+
+      const citizenRecord = await findCitizenById(tokenPayload.sub);
+      if (!citizenRecord || citizenRecord.status !== 'approved') {
+        res.status(403).json({
+          success: false,
+          message: 'Solo i cittadini censiti e approvati nell\'Anagrafe Sovrana possono operare sul circuito Mondial.'
+        });
+        return null;
+      }
+
+      const resolvedCode = String(citizenRecord.citizenCode || citizenRecord.username || tokenPayload.code || `NWS-CIT-${citizenRecord.id}`).trim().toUpperCase();
+      const resolvedName = `${citizenRecord.firstName || ''} ${citizenRecord.surname || ''}`.trim() || citizenRecord.username || 'Cittadino Sovrano';
+
+      return {
+        id: Number(citizenRecord.id),
+        code: resolvedCode,
+        name: resolvedName,
+        record: citizenRecord
+      };
+    }
+
+    // GET /api/mondial/wallet: Recupera o inizializza il wallet del cittadino autenticato ed approvato
     apiRouter.get('/mondial/wallet', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
       try {
-        const citizenId = parseInt(req.query.citizenId as string, 10);
-        if (!citizenId || isNaN(citizenId)) {
-          return res.status(401).json({ success: false, message: 'Accesso al circuito Mondial consentito solo ai cittadini censiti ed autenticati.' });
-        }
+        const authCitizen = await requireAuthenticatedApprovedCitizen(req, res);
+        if (!authCitizen) return;
 
-        const citizenRecord = await findCitizenById(citizenId);
-        if (!citizenRecord || citizenRecord.status !== 'approved') {
-          return res.status(403).json({
-            success: false,
-            message: 'Solo i cittadini censiti e approvati nell\'Anagrafe Sovrana possono accedere al portafoglio Mondial.'
-          });
-        }
-
-        const citizenCode = citizenRecord.citizenCode || (req.query.citizenCode as string) || `NWS-CIT-${citizenId}`;
-        const citizenName = `${citizenRecord.firstName || ''} ${citizenRecord.surname || ''}`.trim() || citizenRecord.username || (req.query.citizenName as string) || 'Cittadino Sovrano';
-
-        const data = await getOrCreateWallet(dbPool, citizenId, citizenCode, citizenName);
+        await ensureMondialTables(dbPool);
+        const data = await getOrCreateWallet(dbPool, authCitizen.id, authCitizen.code, authCitizen.name);
         return res.json({ success: true, ...data });
       } catch (err: any) {
         console.error('[MONDIAL-WALLET-GET-ERR]', err.message);
@@ -1497,18 +1632,20 @@ async function startServer() {
       }
     });
 
-    // POST /api/mondial/set-pin: Imposta o modifica il PIN di sicurezza a 4 cifre
+    // POST /api/mondial/set-pin: Imposta o modifica il PIN numerico obbligatorio (4-6 cifre)
     apiRouter.post('/mondial/set-pin', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
       try {
-        const { citizenId, pin } = req.body || {};
-        if (!citizenId || !pin) {
-          return res.status(400).json({ success: false, message: 'ID cittadino e PIN obbligatori.' });
+        const authCitizen = await requireAuthenticatedApprovedCitizen(req, res);
+        if (!authCitizen) return;
+
+        const { pin, currentPin } = req.body || {};
+        if (!pin) {
+          return res.status(400).json({ success: false, message: 'Inserisci il nuovo PIN di sicurezza (4–6 cifre).' });
         }
-        const citizenRecord = await findCitizenById(citizenId);
-        if (!citizenRecord || citizenRecord.status !== 'approved') {
-          return res.status(403).json({ success: false, message: 'Accesso riservato ai cittadini approvati.' });
-        }
-        const result = await setWalletPin(dbPool, parseInt(citizenId, 10), String(pin));
+
+        await ensureMondialTables(dbPool);
+        const result = await setWalletPin(dbPool, authCitizen.id, String(pin), currentPin ? String(currentPin) : undefined);
         return res.json(result);
       } catch (err: any) {
         console.error('[MONDIAL-PIN-ERR]', err.message);
@@ -1516,27 +1653,16 @@ async function startServer() {
       }
     });
 
-    // POST /api/mondial/transfer: Trasferisce valore in Mondial per beni e servizi
+    // POST /api/mondial/transfer: Trasferisce valore in Mondial con verifica PIN obbligatoria e idempotenza
     apiRouter.post('/mondial/transfer', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
       try {
-        const { 
-          senderCitizenId, 
-          senderCode, 
-          senderName, 
-          receiverCode, 
-          amount, 
-          category, 
-          description, 
-          pin 
-        } = req.body || {};
+        const authCitizen = await requireAuthenticatedApprovedCitizen(req, res);
+        if (!authCitizen) return;
 
-        if (!senderCitizenId || !senderCode || !receiverCode) {
-          return res.status(400).json({ success: false, message: 'Parametri mittente o destinatario mancanti.' });
-        }
-
-        const senderRecord = await findCitizenById(senderCitizenId);
-        if (!senderRecord || senderRecord.status !== 'approved') {
-          return res.status(403).json({ success: false, message: 'Solo i cittadini censiti e approvati possono scambiare Mondial.' });
+        const { receiverCode, amount, category, description, pin, idempotencyKey } = req.body || {};
+        if (!receiverCode) {
+          return res.status(400).json({ success: false, message: 'Specificare il codice del cittadino destinatario.' });
         }
 
         const parsedAmount = parseFloat(amount);
@@ -1544,19 +1670,25 @@ async function startServer() {
           return res.status(400).json({ success: false, message: 'Importo non valido: deve essere maggiore di 0 Ɱ.' });
         }
 
-        if (!description || description.trim().length < 3) {
+        if (!description || String(description).trim().length < 3) {
           return res.status(400).json({ success: false, message: 'La causale del baratto (descrizione del bene o servizio) è obbligatoria.' });
         }
 
+        if (!pin || !String(pin).trim()) {
+          return res.status(400).json({ success: false, message: 'Inserisci il tuo PIN di sicurezza per autorizzare il pagamento.' });
+        }
+
+        await ensureMondialTables(dbPool);
         const result = await executeMondialTransfer(dbPool, {
-          senderCitizenId: parseInt(senderCitizenId, 10),
-          senderCode: String(senderRecord.citizenCode || senderCode),
-          senderName: String(`${senderRecord.firstName || ''} ${senderRecord.surname || ''}`.trim() || senderName || 'Cittadino Mittente'),
+          senderCitizenId: authCitizen.id,
+          senderCode: authCitizen.code,
+          senderName: authCitizen.name,
           receiverCode: String(receiverCode),
           amount: parsedAmount,
           category,
           description: String(description),
-          pin: pin ? String(pin) : undefined
+          pin: String(pin),
+          idempotencyKey: idempotencyKey ? String(idempotencyKey) : undefined
         });
 
         return res.json(result);
@@ -1568,7 +1700,9 @@ async function startServer() {
 
     // GET /api/mondial/public-ledger: Registro pubblico trasparente dei baratti solidali (codici mascherati)
     apiRouter.get('/mondial/public-ledger', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
       try {
+        await ensureMondialTables(dbPool);
         const limit = parseInt(req.query.limit as string, 10) || 50;
         const ledger = await getPublicMondialLedger(dbPool, limit);
         return res.json({ success: true, ledger });
@@ -1578,8 +1712,9 @@ async function startServer() {
       }
     });
 
-    // GET /api/mondial/lookup-citizen: Verifica esistenza del cittadino prima di inviare Mondial
+    // GET /api/mondial/lookup-citizen: Verifica esistenza di un cittadino approvato prima di inviare Mondial
     apiRouter.get('/mondial/lookup-citizen', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
       try {
         const code = (req.query.code as string) || '';
         const lookup = await lookupCitizenByCode(dbPool, code);
@@ -1592,14 +1727,27 @@ async function startServer() {
 
     // POST /api/mondial/register-referral: Registra un nuovo invito per avanzamento bonus 5.000 Ɱ
     apiRouter.post('/mondial/register-referral', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
       try {
+        const adminPass = req.headers['x-admin-password'];
+        const correctPass = process.env.ADMIN_PASSWORD || 'NWSAdmin2026!';
+        const tokenPayload = verifyCitizenToken(req);
+        if (!tokenPayload && adminPass !== correctPass) {
+          return res.status(401).json({ success: false, message: 'Sessione non autorizzata.' });
+        }
+
         const { referrerCitizenId, referredCitizenId } = req.body || {};
         if (!referrerCitizenId || !referredCitizenId) {
           return res.status(400).json({ success: false, message: 'Dati referral mancanti.' });
         }
+        if (tokenPayload && Number(referrerCitizenId) !== Number(tokenPayload.sub)) {
+          return res.status(403).json({ success: false, message: 'Non autorizzato a registrare referral per terzi.' });
+        }
+
+        await ensureMondialTables(dbPool);
         const result = await registerReferral(
-          dbPool, 
-          parseInt(referrerCitizenId, 10), 
+          dbPool,
+          parseInt(referrerCitizenId, 10),
           parseInt(referredCitizenId, 10)
         );
         return res.json(result);
@@ -1609,18 +1757,163 @@ async function startServer() {
       }
     });
 
-    // GET /api/mondial/my-referrals: Elenco iscritti invitati e avanzamento bonus
+    // GET /api/mondial/my-referrals: Elenco iscritti invitati e avanzamento bonus del cittadino autenticato
     apiRouter.get('/mondial/my-referrals', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
       try {
-        const citizenId = parseInt(req.query.citizenId as string, 10);
-        if (!citizenId || isNaN(citizenId)) {
-          return res.status(400).json({ success: false, message: 'ID cittadino non specificato.' });
-        }
-        const details = await getReferralDetails(dbPool, citizenId);
+        const authCitizen = await requireAuthenticatedApprovedCitizen(req, res);
+        if (!authCitizen) return;
+
+        await ensureMondialTables(dbPool);
+        const details = await getReferralDetails(dbPool, authCitizen.id);
         return res.json({ success: true, ...details });
       } catch (err: any) {
         console.error('[MONDIAL-MY-REFERRALS-ERR]', err.message);
         return res.status(500).json({ success: false, message: err.message });
+      }
+    });
+
+    // GET /api/mondial/listings: Bacheca annunci baratto solidale
+    apiRouter.get('/mondial/listings', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
+      try {
+        await ensureMondialTables(dbPool);
+        const mine = String(req.query.mine || '') === 'true';
+        let sellerCitizenId: number | undefined;
+        if (mine) {
+          const authCitizen = await requireAuthenticatedApprovedCitizen(req, res);
+          if (!authCitizen) return;
+          sellerCitizenId = authCitizen.id;
+        }
+
+        const listings = await getMondialListings(dbPool, {
+          status: (req.query.status as any) || (mine ? 'all' : 'active'),
+          category: (req.query.category as string) || 'all',
+          listingType: (req.query.type as any) || 'all',
+          search: (req.query.search as string) || '',
+          sellerCitizenId,
+          limit: parseInt(req.query.limit as string, 10) || 60
+        });
+
+        return res.json({ success: true, listings });
+      } catch (err: any) {
+        console.error('[MONDIAL-LISTINGS-GET-ERR]', err.message);
+        return res.status(500).json({ success: false, message: err.message });
+      }
+    });
+
+    // POST /api/mondial/listings: Pubblica un nuovo annuncio nella Bacheca Baratto
+    apiRouter.post('/mondial/listings', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
+      try {
+        const authCitizen = await requireAuthenticatedApprovedCitizen(req, res);
+        if (!authCitizen) return;
+
+        await ensureMondialTables(dbPool);
+        const { title, description, category, listing_type, price_mondial, is_recurring, location_hint } = req.body || {};
+        const listing = await createMondialListing(
+          dbPool,
+          { citizenId: authCitizen.id, citizenCode: authCitizen.code, citizenName: authCitizen.name },
+          {
+            title,
+            description,
+            category,
+            listing_type,
+            price_mondial: parseFloat(price_mondial),
+            is_recurring: Boolean(is_recurring),
+            location_hint
+          }
+        );
+
+        return res.status(201).json({ success: true, listing });
+      } catch (err: any) {
+        console.error('[MONDIAL-LISTINGS-CREATE-ERR]', err.message);
+        return res.status(400).json({ success: false, message: err.message });
+      }
+    });
+
+    // PATCH /api/mondial/listings/:id: Modifica, mette in pausa o chiude un proprio annuncio
+    apiRouter.patch('/mondial/listings/:id', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
+      try {
+        const authCitizen = await requireAuthenticatedApprovedCitizen(req, res);
+        if (!authCitizen) return;
+
+        const listingId = parseInt(req.params.id, 10);
+        if (!listingId || isNaN(listingId)) {
+          return res.status(400).json({ success: false, message: 'ID annuncio non valido.' });
+        }
+
+        await ensureMondialTables(dbPool);
+        const { status, title, description, category, price_mondial, is_recurring, location_hint } = req.body || {};
+        const listing = await updateMondialListing(dbPool, listingId, authCitizen.id, {
+          status,
+          title,
+          description,
+          category,
+          price_mondial: price_mondial !== undefined ? parseFloat(price_mondial) : undefined,
+          is_recurring,
+          location_hint
+        });
+
+        return res.json({ success: true, listing });
+      } catch (err: any) {
+        console.error('[MONDIAL-LISTINGS-PATCH-ERR]', err.message);
+        return res.status(400).json({ success: false, message: err.message });
+      }
+    });
+
+    // DELETE /api/mondial/listings/:id: Rimuove logicamente un proprio annuncio
+    apiRouter.delete('/mondial/listings/:id', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
+      try {
+        const authCitizen = await requireAuthenticatedApprovedCitizen(req, res);
+        if (!authCitizen) return;
+
+        const listingId = parseInt(req.params.id, 10);
+        if (!listingId || isNaN(listingId)) {
+          return res.status(400).json({ success: false, message: 'ID annuncio non valido.' });
+        }
+
+        await ensureMondialTables(dbPool);
+        const listing = await updateMondialListing(dbPool, listingId, authCitizen.id, { status: 'removed' });
+        return res.json({ success: true, listing });
+      } catch (err: any) {
+        console.error('[MONDIAL-LISTINGS-DELETE-ERR]', err.message);
+        return res.status(400).json({ success: false, message: err.message });
+      }
+    });
+
+    // POST /api/mondial/listings/:id/purchase: Acquisto istantaneo di un annuncio in Ɱ con PIN
+    apiRouter.post('/mondial/listings/:id/purchase', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
+      try {
+        const authCitizen = await requireAuthenticatedApprovedCitizen(req, res);
+        if (!authCitizen) return;
+
+        const listingId = parseInt(req.params.id, 10);
+        if (!listingId || isNaN(listingId)) {
+          return res.status(400).json({ success: false, message: 'ID annuncio non valido.' });
+        }
+
+        const { pin, idempotencyKey } = req.body || {};
+        if (!pin || !String(pin).trim()) {
+          return res.status(400).json({ success: false, message: 'Inserisci il PIN di sicurezza per confermare l\'acquisto.' });
+        }
+
+        await ensureMondialTables(dbPool);
+        const result = await purchaseMondialListing(
+          dbPool,
+          listingId,
+          { citizenId: authCitizen.id, citizenCode: authCitizen.code, citizenName: authCitizen.name },
+          String(pin),
+          idempotencyKey ? String(idempotencyKey) : undefined
+        );
+
+        return res.json(result);
+      } catch (err: any) {
+        console.error('[MONDIAL-LISTING-PURCHASE-ERR]', err.message);
+        return res.status(400).json({ success: false, message: err.message });
       }
     });
 
@@ -6276,7 +6569,7 @@ Ufficio dell'Anagrafe Federale del New World State / Federal Civil Registry Depa
       }
     });
 
-    // Login cittadino della democrazia
+    // Login cittadino della democrazia & circuito Mondial
     apiRouter.post('/democracy/login', async (req, res) => {
       const { usernameOrCode, password } = req?.body || {};
       if (!usernameOrCode || !password) {
@@ -6284,7 +6577,7 @@ Ufficio dell'Anagrafe Federale del New World State / Federal Civil Registry Depa
       }
 
       if (!dbPool) {
-        return res.status(500).json({ success: false, message: 'Database SQL locale non disponibile.' });
+        return proxyToProductionWorker(req, res);
       }
 
       try {
@@ -6312,21 +6605,25 @@ Ufficio dell'Anagrafe Federale del New World State / Federal Civil Registry Depa
           });
         }
 
+        const citizenPayload = {
+          id: cit.id,
+          firstName: cit.firstName || cit.firstname,
+          surname: cit.surname,
+          username: cit.username,
+          email: cit.email,
+          citizenCode: cit.citizenCode || cit.citizencode || cit.citizen_code,
+          status: cit.status || 'approved',
+          isAmbassador: !!(cit.isAmbassador || cit.isambassador),
+          isPeacekeeper: !!(cit.isPeacekeeper || cit.ispeacekeeper),
+          operationalRole: cit.operationalRole || cit.operationalrole || null,
+          isAdmin: !!(cit.isAdmin || cit.isadmin)
+        };
+        const token = signCitizenToken(citizenPayload);
+
         return res.json({
           success: true,
-          citizen: {
-            id: cit.id,
-            firstName: cit.firstName || cit.firstname,
-            surname: cit.surname,
-            username: cit.username,
-            email: cit.email,
-            citizenCode: cit.citizenCode || cit.citizencode || cit.citizen_code,
-            status: cit.status || 'approved',
-            isAmbassador: !!(cit.isAmbassador || cit.isambassador),
-            isPeacekeeper: !!(cit.isPeacekeeper || cit.ispeacekeeper),
-            operationalRole: cit.operationalRole || cit.operationalrole || null,
-            isAdmin: !!(cit.isAdmin || cit.isadmin)
-          }
+          token,
+          citizen: citizenPayload
         });
       } catch (err: any) {
         console.error('[DEMOCRACY-LOGIN-ERR]', err);

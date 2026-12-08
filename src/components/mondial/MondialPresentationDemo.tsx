@@ -22,7 +22,7 @@ import {
   LogOut,
   Clock
 } from 'lucide-react';
-import { BARTER_CATEGORIES, BarterCategory } from '../../services/mondialBackend';
+import { BARTER_CATEGORIES, BarterCategory } from '../../types/mondial';
 
 interface PublicLedgerItem {
   tx_hash: string;

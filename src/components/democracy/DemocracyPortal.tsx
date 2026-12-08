@@ -353,6 +353,7 @@ export default function DemocracyPortal({ onGoToAdmin }: { onGoToAdmin?: () => v
     }
     return null;
   });
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
 
   // Custom roles state
   const [customRoles, setCustomRoles] = useState<any[]>([]);
@@ -621,6 +622,9 @@ export default function DemocracyPortal({ onGoToAdmin }: { onGoToAdmin?: () => v
       const data = await res.json();
       if (res.ok && data.success) {
         setCitizen(data.citizen);
+        if (data.token) {
+          setSessionToken(data.token);
+        }
         sessionStorage.setItem('nws_democracy_citizen', JSON.stringify(data.citizen));
         localStorage.setItem('nws_democracy_citizen', JSON.stringify(data.citizen));
         // Reset inputs & login state
@@ -645,6 +649,7 @@ export default function DemocracyPortal({ onGoToAdmin }: { onGoToAdmin?: () => v
   // Log out citizen
   const handleLogout = () => {
     setCitizen(null);
+    setSessionToken(null);
     sessionStorage.removeItem('nws_democracy_citizen');
     localStorage.removeItem('nws_democracy_citizen');
     setLoginStep('username');
@@ -1774,7 +1779,7 @@ I cittadini della nazione possono discuterne e raffinarla direttamente nel forum
             {subTab === 'share' && (
               <div className="max-w-4xl mx-auto space-y-6 text-left animate-fade-in" id="share-invite-pane">
                 {citizen && (
-                  <ReferralProgramPanel citizen={citizen} compact />
+                  <ReferralProgramPanel citizen={citizen} sessionToken={sessionToken} compact />
                 )}
                 <NWSShareWidget />
               </div>

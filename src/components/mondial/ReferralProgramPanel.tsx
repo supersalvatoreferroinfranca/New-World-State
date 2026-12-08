@@ -17,14 +17,10 @@ import {
   UserPlus
 } from 'lucide-react';
 import { getPublicCanonicalOrigin } from '../../utils/urlUtils';
+import { safeFetch } from '../../services/api';
+import type { ReferredCitizenDetail } from '../../types/mondial';
 
-export interface ReferredCitizenDetail {
-  id: number;
-  citizenCode: string;
-  fullName: string;
-  status: string;
-  registeredAt: string;
-}
+export type { ReferredCitizenDetail };
 
 interface ReferralProgramPanelProps {
   citizen: {
@@ -35,6 +31,7 @@ interface ReferralProgramPanelProps {
     surname?: string;
     status?: string;
   };
+  sessionToken?: string | null;
   walletReferralCount?: number;
   walletBonusAwarded?: boolean;
   onGoToRegister?: () => void;
@@ -43,6 +40,7 @@ interface ReferralProgramPanelProps {
 
 export default function ReferralProgramPanel({
   citizen,
+  sessionToken = null,
   walletReferralCount = 0,
   walletBonusAwarded = false,
   onGoToRegister,
@@ -88,10 +86,14 @@ export default function ReferralProgramPanel({
   }, [recipientName, messageTone, buildPresetMessage]);
 
   const fetchReferrals = useCallback(async () => {
-    if (!citizen?.id) return;
+    if (!citizen?.id || !sessionToken) return;
     setIsLoadingRefs(true);
     try {
-      const res = await fetch(`/api/mondial/my-referrals?citizenId=${encodeURIComponent(citizen.id)}`);
+      const res = await safeFetch('/api/mondial/my-referrals', {
+        headers: {
+          Authorization: `Bearer ${sessionToken}`
+        }
+      });
       const data = await res.json();
       if (data.success) {
         setTotalCount(data.totalCount ?? 0);
@@ -104,7 +106,7 @@ export default function ReferralProgramPanel({
     } finally {
       setIsLoadingRefs(false);
     }
-  }, [citizen?.id]);
+  }, [citizen?.id, sessionToken]);
 
   useEffect(() => {
     fetchReferrals();

@@ -1,37 +1,43 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';
-import { 
-  Coins, 
-  QrCode, 
-  ScanLine, 
-  ArrowUpRight, 
-  ArrowDownLeft, 
-  ShieldCheck, 
-  KeyRound, 
-  Users, 
-  Copy, 
-  Check, 
-  RefreshCw, 
-  AlertCircle, 
-  Sparkles, 
-  History, 
-  Globe, 
-  ChevronRight, 
-  Info, 
-  Lock, 
-  X, 
-  Camera, 
-  FileText,
+import {
+  Coins,
+  QrCode,
+  ScanLine,
+  ArrowUpRight,
+  ArrowDownLeft,
+  ShieldCheck,
+  KeyRound,
+  Users,
+  Copy,
+  Check,
+  RefreshCw,
+  AlertCircle,
+  Sparkles,
+  History,
+  Globe,
+  Info,
+  Lock,
+  X,
+  Camera,
   CheckCircle2,
-  ExternalLink,
-  Share2,
   SlidersHorizontal,
-  LogOut
+  LogOut,
+  Store
 } from 'lucide-react';
-import { BARTER_CATEGORIES, BarterCategory } from '../../services/mondialBackend';
+import {
+  BARTER_CATEGORIES,
+  BarterCategory,
+  MondialListing,
+  MondialTransaction,
+  MondialWallet as WalletState,
+  PublicLedgerEntry
+} from '../../types/mondial';
+import { safeFetch } from '../../services/api';
 import MondialPresentationDemo from './MondialPresentationDemo';
 import ReferralProgramPanel from './ReferralProgramPanel';
+import BachecaBarattoPanel from './BachecaBarattoPanel';
 
 interface MondialWalletProps {
   onGoToRegister?: () => void;
@@ -48,43 +54,15 @@ interface CitizenSession {
   status?: string;
 }
 
-interface WalletState {
-  id?: number;
-  citizen_id: number;
-  citizen_code: string;
-  citizen_name: string;
-  balance: number;
-  has_pin: boolean;
-  referral_count: number;
-  referral_bonus_awarded: boolean;
+function createTransferIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `idemp-tx-${crypto.randomUUID()}`;
+  }
+  return `idemp-tx-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-interface TransactionItem {
-  id?: number;
-  tx_hash: string;
-  sender_code: string;
-  sender_name: string;
-  receiver_code: string;
-  receiver_name: string;
-  amount: number;
-  category: BarterCategory;
-  description: string;
-  status: string;
-  created_at: string;
-}
-
-interface PublicLedgerItem {
-  tx_hash: string;
-  masked_sender: string;
-  masked_receiver: string;
-  amount: number;
-  category: string;
-  description: string;
-  created_at: string;
-}
-
-export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: MondialWalletProps) {
-  // Citizen authentication session
+export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
+  // Public citizen profile (kept in storage for cross-tab profile display; NEVER stores auth token)
   const [citizen, setCitizen] = useState<CitizenSession | null>(() => {
     try {
       const saved = localStorage.getItem('nws_democracy_citizen') || sessionStorage.getItem('nws_democracy_citizen');
@@ -95,16 +73,20 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
     return null;
   });
 
-  // Active view tab: 'overview' | 'pay' | 'receive' | 'ledger' | 'referrals'
-  const [activeTab, setActiveTab] = useState<'overview' | 'pay' | 'receive' | 'ledger' | 'referrals'>('overview');
+  // Signed Bearer session token (strictly in React memory ONLY — never persisted to localStorage/sessionStorage)
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+
+  // Active view tab
+  const [activeTab, setActiveTab] = useState<'overview' | 'listings' | 'pay' | 'receive' | 'ledger' | 'referrals'>('overview');
 
   // Wallet & transaction state
   const [wallet, setWallet] = useState<WalletState | null>(null);
-  const [transactions, setTransactions] = useState<TransactionItem[]>([]);
-  const [publicLedger, setPublicLedger] = useState<PublicLedgerItem[]>([]);
+  const [transactions, setTransactions] = useState<MondialTransaction[]>([]);
+  const [publicLedger, setPublicLedger] = useState<PublicLedgerEntry[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [bannerFeedback, setBannerFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Quick Login / Switch profile modal
   const [isLoginModalOpen, setIsLoginModalOpen] = useState<boolean>(false);
@@ -113,16 +95,23 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
 
+  // Session unlock inline password state (when citizen profile is remembered, but signed token is absent in memory)
+  const [unlockPassword, setUnlockPassword] = useState<string>('');
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [isUnlocking, setIsUnlocking] = useState<boolean>(false);
+
   // Pay / Transfer State (Barter flow)
   const [recipientCode, setRecipientCode] = useState<string>('');
-  const [recipientLookup, setRecipientLookup] = useState<{ found: boolean; name?: string } | null>(null);
+  const [recipientLookup, setRecipientLookup] = useState<{ found: boolean; name?: string; citizenCode?: string } | null>(null);
   const [isLookingUpRecipient, setIsLookingUpRecipient] = useState<boolean>(false);
   const [transferAmount, setTransferAmount] = useState<string>('');
   const [transferCategory, setTransferCategory] = useState<BarterCategory>('Cibo & Agricoltura');
   const [transferDescription, setTransferDescription] = useState<string>('');
   const [transferPin, setTransferPin] = useState<string>('');
+  const [transferError, setTransferError] = useState<string | null>(null);
   const [isTransferring, setIsTransferring] = useState<boolean>(false);
-  const [transferSuccessTx, setTransferSuccessTx] = useState<TransactionItem | null>(null);
+  const [transferSuccessTx, setTransferSuccessTx] = useState<MondialTransaction | null>(null);
+  const transferIdempRef = useRef<string>(createTransferIdempotencyKey());
 
   // QR Scanner Modal
   const [isScannerOpen, setIsScannerOpen] = useState<boolean>(false);
@@ -136,10 +125,10 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
   const [receiveAmount, setReceiveAmount] = useState<string>('');
   const [receiveDescription, setReceiveDescription] = useState<string>('');
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
-  const [copiedLink, setCopiedLink] = useState<boolean>(false);
 
   // PIN Setup Modal
   const [isPinModalOpen, setIsPinModalOpen] = useState<boolean>(false);
+  const [currentPinInput, setCurrentPinInput] = useState<string>('');
   const [newPin, setNewPin] = useState<string>('');
   const [confirmPin, setConfirmPin] = useState<string>('');
   const [pinError, setPinError] = useState<string | null>(null);
@@ -149,15 +138,31 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
   const [txFilter, setTxFilter] = useState<'all' | 'received' | 'sent'>('all');
   const [walletAccessDenied, setWalletAccessDenied] = useState<boolean>(false);
 
-  // Sync citizen session across tabs / Custode simulator / Democracy portal
+  const showNotice = useCallback((notice: { type: 'success' | 'error'; text: string }) => {
+    setBannerFeedback(notice);
+    setTimeout(() => {
+      setBannerFeedback((prev) => (prev?.text === notice.text ? null : prev));
+    }, 6000);
+  }, []);
+
+  // Sync citizen profile changes across tabs
   useEffect(() => {
     const syncCitizen = () => {
       try {
         const saved = localStorage.getItem('nws_democracy_citizen') || sessionStorage.getItem('nws_democracy_citizen');
-        setCitizen(saved ? JSON.parse(saved) : null);
+        const nextCit = saved ? (JSON.parse(saved) as CitizenSession) : null;
+        setCitizen((prev) => {
+          if (prev?.id !== nextCit?.id) {
+            setSessionToken(null);
+            setWallet(null);
+            setTransactions([]);
+          }
+          return nextCit;
+        });
         setWalletAccessDenied(false);
       } catch {
         setCitizen(null);
+        setSessionToken(null);
       }
     };
     window.addEventListener('storage', syncCitizen);
@@ -170,74 +175,94 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
 
   const isCitizenAuthorized = Boolean(
     citizen &&
-    citizen.id &&
-    !walletAccessDenied &&
-    (!citizen.status || citizen.status === 'approved')
+      citizen.id &&
+      !walletAccessDenied &&
+      (!citizen.status || citizen.status === 'approved')
   );
 
-  // Load wallet data (ONLY when authenticated as approved citizen)
-  const loadWalletData = async (silent = false) => {
-    if (!citizen || !citizen.id || (citizen.status && citizen.status !== 'approved')) {
-      setWallet(null);
-      setTransactions([]);
-      setIsLoading(false);
-      setIsRefreshing(false);
-      return;
-    }
+  const handleSessionExpired = useCallback(() => {
+    setSessionToken(null);
+    setWallet(null);
+    setTransactions([]);
+    setUnlockError('Sessione di sicurezza scaduta o da confermare. Reinserisci la tua password per continuare.');
+  }, []);
 
-    if (!silent) setIsLoading(true);
-    else setIsRefreshing(true);
-    setErrorMsg(null);
-
-    const currentCitizenId = citizen.id;
-    const currentCitizenCode = citizen.citizenCode || citizen.username || `NWS-CIT-${citizen.id}`;
-    const currentCitizenName = `${citizen.firstName || ''} ${citizen.surname || ''}`.trim() || citizen.username || 'Cittadino Sovrano';
-
-    try {
-      const res = await fetch(`/api/mondial/wallet?citizenId=${encodeURIComponent(currentCitizenId)}&citizenCode=${encodeURIComponent(currentCitizenCode)}&citizenName=${encodeURIComponent(currentCitizenName)}`);
-      const data = await res.json();
-      if (res.status === 401 || res.status === 403) {
-        setWalletAccessDenied(true);
+  // Load wallet data (ONLY when authenticated with a valid signed Bearer token)
+  const loadWalletData = useCallback(
+    async (silent = false) => {
+      if (!citizen || !citizen.id || (citizen.status && citizen.status !== 'approved')) {
         setWallet(null);
         setTransactions([]);
+        setIsLoading(false);
+        setIsRefreshing(false);
         return;
       }
-      if (data.success) {
-        setWalletAccessDenied(false);
-        setWallet(data.wallet);
-        setTransactions(data.transactions || []);
-      } else {
-        setErrorMsg(data.message || 'Errore nel caricamento del saldo Mondial.');
+
+      if (!sessionToken) {
+        setIsLoading(false);
+        setIsRefreshing(false);
+        return;
       }
-    } catch (err: any) {
-      setErrorMsg('Impossibile connettersi al circuito Mondial: ' + err.message);
-    } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
-    }
-  };
+
+      if (!silent) setIsLoading(true);
+      else setIsRefreshing(true);
+      setErrorMsg(null);
+
+      try {
+        const res = await safeFetch('/api/mondial/wallet', {
+          headers: {
+            Authorization: `Bearer ${sessionToken}`
+          }
+        });
+        const data = await res.json();
+        if (res.status === 401) {
+          handleSessionExpired();
+          return;
+        }
+        if (res.status === 403) {
+          setWalletAccessDenied(true);
+          setWallet(null);
+          setTransactions([]);
+          return;
+        }
+        if (res.ok && data.success) {
+          setWalletAccessDenied(false);
+          setWallet(data.wallet);
+          setTransactions(data.transactions || []);
+        } else {
+          setErrorMsg(data.message || 'Errore nel caricamento del saldo Mondial.');
+        }
+      } catch (err: any) {
+        setErrorMsg('Impossibile connettersi al circuito Mondial: ' + (err?.message || 'Errore di rete'));
+      } finally {
+        setIsLoading(false);
+        setIsRefreshing(false);
+      }
+    },
+    [citizen, sessionToken, handleSessionExpired]
+  );
 
   // Load public ledger
-  const loadPublicLedger = async () => {
+  const loadPublicLedger = useCallback(async () => {
     try {
-      const res = await fetch('/api/mondial/public-ledger?limit=60');
+      const res = await safeFetch('/api/mondial/public-ledger?limit=60');
       const data = await res.json();
       if (data.success) {
         setPublicLedger(data.ledger || []);
       }
-    } catch (err: any) {
+    } catch (err) {
       console.warn('Errore caricamento registro pubblico:', err);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadWalletData();
     loadPublicLedger();
-  }, [citizen]);
+  }, [loadWalletData, loadPublicLedger]);
 
   // Generate QR Code for receiving value
   useEffect(() => {
-    if (!isCitizenAuthorized) return;
+    if (!isCitizenAuthorized || !sessionToken) return;
     const activeCode = wallet?.citizen_code || citizen?.citizenCode || '';
     if (!activeCode) return;
     const payload = JSON.stringify({
@@ -255,14 +280,16 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
         dark: '#0a1c3e',
         light: '#ffffff'
       }
-    }).then(url => {
-      setReceiveQrUrl(url);
-    }).catch(err => {
-      console.error('QR generation error:', err);
-    });
-  }, [wallet?.citizen_code, citizen?.citizenCode, receiveAmount, receiveDescription]);
+    })
+      .then((url) => {
+        setReceiveQrUrl(url);
+      })
+      .catch((err) => {
+        console.error('QR generation error:', err);
+      });
+  }, [isCitizenAuthorized, sessionToken, wallet?.citizen_code, wallet?.citizen_name, citizen?.citizenCode, receiveAmount, receiveDescription]);
 
-  // Recipient lookup debounced
+  // Recipient lookup debounced (strictly verified against approved citizens)
   useEffect(() => {
     if (!recipientCode || recipientCode.trim().length < 3) {
       setRecipientLookup(null);
@@ -272,55 +299,37 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
     const timer = setTimeout(async () => {
       setIsLookingUpRecipient(true);
       try {
-        const res = await fetch(`/api/mondial/lookup-citizen?code=${encodeURIComponent(recipientCode.trim())}`);
+        const res = await safeFetch(`/api/mondial/lookup-citizen?code=${encodeURIComponent(recipientCode.trim())}`);
         const data = await res.json();
         if (data.success && data.found) {
-          setRecipientLookup({ found: true, name: data.fullName });
+          setRecipientLookup({ found: true, name: data.fullName, citizenCode: data.citizenCode });
         } else {
           setRecipientLookup({ found: false });
         }
-      } catch (err) {
+      } catch {
         setRecipientLookup({ found: false });
       } finally {
         setIsLookingUpRecipient(false);
       }
-    }, 400);
+    }, 350);
 
     return () => clearTimeout(timer);
   }, [recipientCode]);
 
   // Camera QR Code Scanner lifecycle
-  const startCamera = async () => {
-    setScannerCameraError(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' }
-      });
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.setAttribute('playsinline', 'true');
-        videoRef.current.play();
-        scanQrFrame();
-      }
-    } catch (err: any) {
-      console.error('Camera access error:', err);
-      setScannerCameraError('Impossibile accedere alla fotocamera. Assicurati di aver concesso i permessi nel browser o inserisci il codice cittadino manualmente.');
-    }
-  };
-
-  const stopCamera = () => {
+  const stopCamera = useCallback(() => {
     if (animationFrameRef.current) {
       cancelAnimationFrame(animationFrameRef.current);
       animationFrameRef.current = null;
     }
     if (videoRef.current && videoRef.current.srcObject) {
       const stream = videoRef.current.srcObject as MediaStream;
-      stream.getTracks().forEach(track => track.stop());
+      stream.getTracks().forEach((track) => track.stop());
       videoRef.current.srcObject = null;
     }
-  };
+  }, []);
 
-  const scanQrFrame = () => {
+  const scanQrFrame = useCallback(() => {
     if (!videoRef.current || !canvasRef.current) return;
     const video = videoRef.current;
     const canvas = canvasRef.current;
@@ -336,26 +345,24 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
       });
 
       if (code && code.data) {
-        // Haptic feedback if supported
         if (typeof navigator !== 'undefined' && navigator.vibrate) {
           navigator.vibrate([40, 30, 60]);
         }
 
         try {
-          // Attempt JSON parse
           const parsed = JSON.parse(code.data);
           if (parsed && (parsed.nws_mondial || parsed.code)) {
-            setRecipientCode(parsed.code || '');
+            setRecipientCode(String(parsed.code || '').toUpperCase());
             if (parsed.amount) setTransferAmount(String(parsed.amount));
             if (parsed.description) setTransferDescription(parsed.description);
           } else {
-            setRecipientCode(code.data.trim());
+            setRecipientCode(code.data.trim().toUpperCase());
           }
         } catch {
-          // Raw string fallback (e.g. "NWS-IT-2025-0012")
-          setRecipientCode(code.data.trim());
+          setRecipientCode(code.data.trim().toUpperCase());
         }
 
+        transferIdempRef.current = createTransferIdempotencyKey();
         setIsScannerOpen(false);
         setActiveTab('pay');
         stopCamera();
@@ -364,7 +371,25 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
     }
 
     animationFrameRef.current = requestAnimationFrame(scanQrFrame);
-  };
+  }, [stopCamera]);
+
+  const startCamera = useCallback(async () => {
+    setScannerCameraError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' }
+      });
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        videoRef.current.setAttribute('playsinline', 'true');
+        await videoRef.current.play();
+        scanQrFrame();
+      }
+    } catch (err) {
+      console.error('Camera access error:', err);
+      setScannerCameraError('Impossibile accedere alla fotocamera. Concedi i permessi nel browser o inserisci il codice cittadino manualmente.');
+    }
+  }, [scanQrFrame]);
 
   useEffect(() => {
     if (isScannerOpen) {
@@ -373,112 +398,147 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
       stopCamera();
     }
     return () => stopCamera();
-  }, [isScannerOpen]);
+  }, [isScannerOpen, startCamera, stopCamera]);
 
-  // Execute Transfer
+  // Execute P2P Transfer
   const handleTransferSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!wallet) return;
+    setTransferError(null);
+    if (!wallet || !sessionToken) {
+      handleSessionExpired();
+      return;
+    }
+
+    if (!wallet.has_pin) {
+      setTransferError('Devi prima impostare il PIN dispositivo a 4–6 cifre prima di effettuare pagamenti.');
+      return;
+    }
 
     const amt = parseFloat(transferAmount);
     if (isNaN(amt) || amt <= 0) {
-      alert('Inserisci un importo valido superiore a 0 Ɱ.');
+      setTransferError('Inserisci un importo valido superiore a 0 Ɱ.');
       return;
     }
     if (amt > wallet.balance) {
-      alert(`Saldo insufficiente. Disponi di ${wallet.balance.toFixed(2)} Ɱ.`);
+      setTransferError(`Saldo insufficiente: disponi di ${wallet.balance.toFixed(2)} Ɱ.`);
       return;
     }
     if (!recipientCode.trim()) {
-      alert('Inserisci il codice del cittadino destinatario.');
+      setTransferError('Inserisci il codice del cittadino destinatario.');
+      return;
+    }
+    if (recipientLookup && !recipientLookup.found) {
+      setTransferError('Destinatario non trovato o non approvato nell\'Anagrafe Sovrana.');
       return;
     }
     if (!transferDescription.trim() || transferDescription.trim().length < 3) {
-      alert('La causale del baratto (descrizione del bene o servizio) è obbligatoria.');
+      setTransferError('La causale del baratto (descrizione del bene o servizio) è obbligatoria.');
       return;
     }
-    if (wallet.has_pin && !transferPin) {
-      alert('Inserisci il tuo PIN di sicurezza per confermare l\'addebito.');
+    if (!/^\d{4,6}$/.test(transferPin.trim())) {
+      setTransferError('Inserisci il tuo PIN numerico (4–6 cifre) per autorizzare il pagamento.');
       return;
     }
 
     setIsTransferring(true);
     try {
-      const res = await fetch('/api/mondial/transfer', {
+      const res = await safeFetch('/api/mondial/transfer', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`
+        },
         body: JSON.stringify({
-          senderCitizenId: wallet.citizen_id,
-          senderCode: wallet.citizen_code,
-          senderName: wallet.citizen_name,
-          receiverCode: recipientCode.trim(),
+          receiverCode: recipientCode.trim().toUpperCase(),
           amount: amt,
           category: transferCategory,
           description: transferDescription.trim(),
-          pin: transferPin || undefined
+          pin: transferPin.trim(),
+          idempotencyKey: transferIdempRef.current
         })
       });
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         setTransferSuccessTx(data.transaction);
         setTransferAmount('');
         setTransferDescription('');
         setTransferPin('');
         setRecipientCode('');
         setRecipientLookup(null);
+        transferIdempRef.current = createTransferIdempotencyKey();
         await loadWalletData(true);
         loadPublicLedger();
       } else {
-        alert(data.message || 'Errore durante il trasferimento.');
+        setTransferError(data.message || 'Errore durante il trasferimento.');
       }
     } catch (err: any) {
-      alert('Errore di connessione: ' + err.message);
+      setTransferError('Errore di connessione: ' + (err?.message || 'Impossibile completare il trasferimento'));
     } finally {
       setIsTransferring(false);
     }
   };
 
-  // Save Security PIN
+  // Save Security PIN (creates new or verifies currentPin before replacing)
   const handleSavePin = async (e: React.FormEvent) => {
     e.preventDefault();
     setPinError(null);
-    if (!newPin || newPin.length < 4 || !/^\d+$/.test(newPin)) {
-      setPinError('Il PIN deve essere composto da almeno 4 cifre numeriche.');
+    if (!sessionToken) {
+      handleSessionExpired();
       return;
     }
-    if (newPin !== confirmPin) {
-      setPinError('I PIN inseriti non corrispondono.');
+    if (wallet?.has_pin && !/^\d{4,6}$/.test(currentPinInput.trim())) {
+      setPinError('Inserisci il PIN attuale (4–6 cifre).');
+      return;
+    }
+    if (!/^\d{4,6}$/.test(newPin.trim())) {
+      setPinError('Il nuovo PIN deve essere composto esclusivamente da 4 a 6 cifre numeriche.');
+      return;
+    }
+    if (newPin.trim() !== confirmPin.trim()) {
+      setPinError('I nuovi PIN inseriti non corrispondono.');
       return;
     }
 
     setIsSavingPin(true);
     try {
-      const res = await fetch('/api/mondial/set-pin', {
+      const res = await safeFetch('/api/mondial/set-pin', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`
+        },
         body: JSON.stringify({
-          citizenId: wallet?.citizen_id || citizen?.id || 1,
-          pin: newPin
+          pin: newPin.trim(),
+          currentPin: wallet?.has_pin ? currentPinInput.trim() : undefined
         })
       });
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         setIsPinModalOpen(false);
+        setCurrentPinInput('');
         setNewPin('');
         setConfirmPin('');
         await loadWalletData(true);
-        alert('✓ PIN di sicurezza impostato con successo!');
+        showNotice({ type: 'success', text: 'PIN di sicurezza salvato e attivato sul tuo portafoglio.' });
       } else {
         setPinError(data.message || 'Errore nel salvataggio del PIN.');
       }
     } catch (err: any) {
-      setPinError('Errore di connessione: ' + err.message);
+      setPinError('Errore di connessione: ' + (err?.message || 'Operazione fallita'));
     } finally {
       setIsSavingPin(false);
     }
   };
 
-  // Citizen Login Submit
+  // Citizen Login Submit (Modal)
   const handleCitizenLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
@@ -489,7 +549,7 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
 
     setIsLoggingIn(true);
     try {
-      const res = await fetch('/api/democracy/login', {
+      const res = await safeFetch('/api/democracy/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -498,11 +558,13 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
         })
       });
       const data = await res.json();
-      if (data.success && data.citizen) {
+      if (res.ok && data.success && data.citizen) {
         localStorage.setItem('nws_democracy_citizen', JSON.stringify(data.citizen));
         sessionStorage.setItem('nws_democracy_citizen', JSON.stringify(data.citizen));
         setCitizen(data.citizen);
+        setSessionToken(data.token || null);
         setWalletAccessDenied(false);
+        setUnlockError(null);
         window.dispatchEvent(new Event('nws_citizen_updated'));
         setIsLoginModalOpen(false);
         setLoginCodeOrUser('');
@@ -511,9 +573,49 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
         setLoginError(data.message || 'Credenziali non valide o profilo in attesa.');
       }
     } catch (err: any) {
-      setLoginError('Errore durante il login: ' + err.message);
+      setLoginError('Errore durante il login: ' + (err?.message || 'Server non raggiungibile'));
     } finally {
       setIsLoggingIn(false);
+    }
+  };
+
+  // Inline session unlock (when profile exists in storage, but memory token is absent)
+  const handleUnlockSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUnlockError(null);
+    if (!citizen) return;
+    const identifier = citizen.citizenCode || citizen.username || citizen.email || '';
+    if (!identifier || !unlockPassword) {
+      setUnlockError('Inserisci la tua password di cittadinanza.');
+      return;
+    }
+
+    setIsUnlocking(true);
+    try {
+      const res = await safeFetch('/api/democracy/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          usernameOrCode: identifier,
+          password: unlockPassword
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.citizen && data.token) {
+        localStorage.setItem('nws_democracy_citizen', JSON.stringify(data.citizen));
+        sessionStorage.setItem('nws_democracy_citizen', JSON.stringify(data.citizen));
+        setCitizen(data.citizen);
+        setSessionToken(data.token);
+        setWalletAccessDenied(false);
+        setUnlockPassword('');
+        setUnlockError(null);
+      } else {
+        setUnlockError(data.message || 'Password non valida o profilo non approvato.');
+      }
+    } catch (err: any) {
+      setUnlockError('Errore di connessione: ' + (err?.message || 'Riprova tra poco'));
+    } finally {
+      setIsUnlocking(false);
     }
   };
 
@@ -521,20 +623,19 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
     localStorage.removeItem('nws_democracy_citizen');
     sessionStorage.removeItem('nws_democracy_citizen');
     setCitizen(null);
+    setSessionToken(null);
     setWallet(null);
     setTransactions([]);
     setWalletAccessDenied(false);
+    setUnlockPassword('');
+    setUnlockError(null);
     window.dispatchEvent(new Event('nws_citizen_updated'));
   };
 
   // Filtered transactions
-  const filteredTransactions = transactions.filter(t => {
-    if (txFilter === 'received') {
-      return t.receiver_code === wallet?.citizen_code;
-    }
-    if (txFilter === 'sent') {
-      return t.sender_code === wallet?.citizen_code;
-    }
+  const filteredTransactions = transactions.filter((t) => {
+    if (txFilter === 'received') return t.receiver_code === wallet?.citizen_code;
+    if (txFilter === 'sent') return t.sender_code === wallet?.citizen_code;
     return true;
   });
 
@@ -543,9 +644,17 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
   const currentReferrals = wallet?.referral_count || 0;
   const referralPercent = Math.min(100, Math.round((currentReferrals / referralTarget) * 100));
 
+  const openPinModal = () => {
+    setPinError(null);
+    setCurrentPinInput('');
+    setNewPin('');
+    setConfirmPin('');
+    setIsPinModalOpen(true);
+  };
+
   const loginModalNode = isLoginModalOpen ? (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl border border-slate-200 text-center space-y-4">
+      <div className="w-full max-w-sm bg-white rounded-2xl p-6 border border-slate-200 text-center space-y-4">
         <div className="w-12 h-12 rounded-2xl bg-[#0a1c3e] text-[#c5a880] flex items-center justify-center mx-auto">
           <Lock className="w-6 h-6" />
         </div>
@@ -558,7 +667,7 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
         </div>
 
         {loginError && (
-          <div className="p-2.5 bg-red-50 text-red-700 text-xs rounded-xl border border-red-200 text-left">
+          <div className="p-2.5 bg-rose-50 text-rose-800 text-xs rounded-xl border border-rose-200 text-left">
             {loginError}
           </div>
         )}
@@ -574,7 +683,7 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
               placeholder="es. NWS-IT-2025-0012"
               value={loginCodeOrUser}
               onChange={(e) => setLoginCodeOrUser(e.target.value)}
-              className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:ring-2 focus:ring-[#0a1c3e]"
+              className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a1c3e]"
             />
           </div>
 
@@ -587,7 +696,7 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
               required
               value={loginPassword}
               onChange={(e) => setLoginPassword(e.target.value)}
-              className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:ring-2 focus:ring-[#0a1c3e]"
+              className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a1c3e]"
             />
           </div>
 
@@ -604,7 +713,7 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
               disabled={isLoggingIn}
               className="flex-1 py-2.5 rounded-xl bg-[#0a1c3e] hover:bg-[#142d5c] text-white font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
             >
-              {isLoggingIn ? 'Accesso in corso...' : 'Accedi'}
+              {isLoggingIn ? 'Accesso...' : 'Accedi'}
             </button>
           </div>
         </form>
@@ -628,15 +737,96 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
     );
   }
 
+  // Approved citizen recognized in browser storage, but signed session token not yet minted in memory
+  if (!sessionToken) {
+    return (
+      <div className="min-h-screen bg-[#f4f6fa] text-slate-800 pb-24 pt-6 md:pt-12 font-sans">
+        <div className="max-w-md mx-auto px-4 space-y-6">
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-7 space-y-5">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-[#0a1c3e] text-[#c5a880] flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-[#0a1c3e]">Sblocca Sessione Portafoglio</h2>
+                <p className="text-xs text-slate-500">
+                  Verifica rapida richiesta per aprire il portafoglio Mondial in sicurezza.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Profilo Rilevato</div>
+              <div className="font-bold text-slate-900">
+                {`${citizen?.firstName || ''} ${citizen?.surname || ''}`.trim() || citizen?.username || 'Cittadino Sovrano'}
+              </div>
+              <div className="font-mono text-slate-600">
+                {citizen?.citizenCode || citizen?.username || citizen?.email}
+              </div>
+            </div>
+
+            {unlockError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{unlockError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleUnlockSession} className="space-y-3.5">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  Password Cittadinanza *
+                </label>
+                <input
+                  type="password"
+                  required
+                  autoFocus
+                  value={unlockPassword}
+                  onChange={(e) => setUnlockPassword(e.target.value)}
+                  placeholder="Inserisci la tua password"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a1c3e]"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isUnlocking}
+                className="w-full min-h-[44px] py-2.5 rounded-xl bg-[#0a1c3e] hover:bg-[#142d5c] text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+              >
+                {isUnlocking ? 'Verifica in corso...' : 'Sblocca Portafoglio Mondial'}
+              </button>
+            </form>
+
+            <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+              <button
+                type="button"
+                onClick={() => setIsLoginModalOpen(true)}
+                className="font-semibold text-[#0a1c3e] hover:underline cursor-pointer"
+              >
+                Accedi con altro profilo
+              </button>
+              <button
+                type="button"
+                onClick={handleCitizenLogout}
+                className="font-semibold text-slate-500 hover:text-rose-600 cursor-pointer"
+              >
+                Esci
+              </button>
+            </div>
+          </div>
+        </div>
+        {loginModalNode}
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#f4f6fa] text-slate-800 pb-24 pt-4 md:pt-8 font-sans selection:bg-[#c5a880]/30 selection:text-[#0a1c3e]">
-      {/* HEADER SECTION */}
       <div className="max-w-5xl mx-auto px-4 sm:px-6">
-        
-        {/* TOP BAR / BREADCRUMB & CITIZEN BADGE */}
+        {/* TOP BAR / CITIZEN BADGE */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-[#0a1c3e] flex items-center justify-center text-[#c5a880] shadow-md border border-[#c5a880]/30">
+            <div className="w-11 h-11 rounded-2xl bg-[#0a1c3e] flex items-center justify-center text-[#c5a880] border border-[#c5a880]/30">
               <Coins className="w-6 h-6" />
             </div>
             <div>
@@ -644,18 +834,17 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
                 <h1 className="text-xl sm:text-2xl font-serif font-bold text-[#0a1c3e] tracking-tight">
                   Mondial <span className="text-[#c5a880]">(Ɱ)</span>
                 </h1>
-                <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider bg-emerald-100 text-emerald-800 rounded-full border border-emerald-300">
+                <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider bg-emerald-50 text-emerald-800 rounded-md border border-emerald-200">
                   Baratto Solidale
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                Sistema di Scambio Valori e Mutuo Credito Sovrano
+                Circuito Esecutivo di Scambio Valori e Mutuo Credito Sovrano
               </p>
             </div>
           </div>
 
-          {/* CITIZEN PROFILE STATUS */}
-          <div className="flex items-center gap-2 bg-white p-1.5 pr-3 rounded-2xl border border-slate-200/80 shadow-xs self-start sm:self-auto">
+          <div className="flex items-center gap-2 bg-white p-1.5 pr-3 rounded-2xl border border-slate-200 self-start sm:self-auto">
             <div className="w-8 h-8 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-[#0a1c3e] font-bold text-xs">
               {wallet?.citizen_name ? wallet.citizen_name.slice(0, 2).toUpperCase() : 'NWS'}
             </div>
@@ -664,16 +853,18 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
                 {wallet?.citizen_name || 'Cittadino Sovrano'}
               </p>
               <p className="text-[10px] text-slate-500 font-mono">
-                {wallet?.citizen_code || 'NWS-SOV-001'}
+                {wallet?.citizen_code || citizen?.citizenCode || 'NWS-CIT'}
               </p>
             </div>
             <button
+              type="button"
               onClick={() => setIsLoginModalOpen(true)}
-              className="text-[11px] font-medium text-[#0a1c3e] hover:text-[#c5a880] px-2 py-1 rounded-lg hover:bg-slate-50 transition-colors ml-1 cursor-pointer border border-slate-200"
+              className="text-[11px] font-medium text-[#0a1c3e] hover:text-[#c5a880] px-2 py-1 rounded-lg hover:bg-slate-50 transition-colors ml-1 cursor-pointer border border-slate-200 whitespace-nowrap"
             >
               Cambia
             </button>
             <button
+              type="button"
               onClick={handleCitizenLogout}
               title="Esci"
               className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
@@ -684,22 +875,84 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
         </div>
 
         {/* LEGAL ETHICAL DISCLAIMER BANNER */}
-        <div className="mb-6 bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200/90 rounded-2xl p-4 text-xs text-amber-900 flex items-start gap-3 shadow-xs">
+        <div className="mb-5 bg-amber-50/80 border border-amber-200 rounded-2xl p-4 text-xs text-amber-900 flex items-start gap-3">
           <Info className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
           <div className="space-y-1">
-            <p className="font-bold text-amber-950">
-              Finalità Etica e Tutela Giuridica di Baratto Solidale
-            </p>
+            <p className="font-bold text-amber-950">Finalità Etica e Tutela Giuridica di Baratto Solidale</p>
             <p className="text-amber-900/90 leading-relaxed text-[11px] sm:text-xs">
-              Il <strong>Mondial (Ɱ)</strong> è uno strumento interno di cooperazione multilaterale per facilitare lo scambio solidale ed equo di beni, prodotti artigianali, agricoli e servizi professionali tra i cittadini del New World State. 
-              <strong> Non è una valuta legale fiat</strong>, non è convertibile in valute statali esterne e non genera interessi, garantendo la piena salvaguardia e non concorrenzialità con i sistemi monetari sovrani convenzionali.
+              Il <strong>Mondial (Ɱ)</strong> è un&apos;unità di compensazione interna per lo scambio solidale ed equo di beni e servizi tra cittadini approvati del New World State.
+              <strong> Non è una valuta legale fiat</strong>, non è convertibile in denaro convenzionale e non matura interessi.
             </p>
           </div>
         </div>
 
+        {/* MANDATORY PIN ONBOARDING ALERT */}
+        {wallet && !wallet.has_pin && (
+          <div className="mb-5 bg-rose-50 border border-rose-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3 text-xs text-rose-950">
+              <KeyRound className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Attivazione Sicurezza Obbligatoria: Imposta il tuo PIN Dispositivo</p>
+                <p className="text-rose-900/80 mt-0.5">
+                  Per autorizzare pagamenti P2P o acquisti nella Bacheca Baratto è richiesto un PIN numerico personale (4–6 cifre).
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={openPinModal}
+              className="min-h-[38px] px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-bold text-xs whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
+            >
+              Imposta PIN Ora
+            </button>
+          </div>
+        )}
+
+        {/* INLINE NOTIFICATIONS & LOAD ERRORS */}
+        {bannerFeedback && (
+          <div
+            className={`mb-5 p-3.5 rounded-2xl border text-xs flex items-center justify-between gap-3 ${
+              bannerFeedback.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-medium">
+              {bannerFeedback.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              )}
+              <span>{bannerFeedback.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBannerFeedback(null)}
+              className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="mb-5 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadWalletData()}
+              className="px-3 py-1.5 rounded-xl bg-white border border-rose-200 text-rose-800 font-bold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Riprova
+            </button>
+          </div>
+        )}
+
         {/* HERO WALLET CARD */}
-        <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0a1c3e] via-[#0f2858] to-[#08152e] text-white p-6 sm:p-8 shadow-xl border border-[#c5a880]/30 mb-8">
-          {/* Subtle watermark */}
+        <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0a1c3e] via-[#0f2858] to-[#08152e] text-white p-6 sm:p-8 border border-[#c5a880]/30 mb-7">
           <div className="absolute -right-8 -bottom-8 opacity-10 pointer-events-none text-[#c5a880]">
             <Coins className="w-64 h-64" />
           </div>
@@ -711,6 +964,7 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
                   Saldo Disponibile
                 </span>
                 <button
+                  type="button"
                   onClick={() => loadWalletData(true)}
                   disabled={isRefreshing}
                   className="text-slate-400 hover:text-white p-1 rounded-full transition-colors cursor-pointer"
@@ -721,56 +975,65 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
               </div>
 
               <div className="flex items-baseline gap-2">
-                <span className="text-4xl sm:text-5xl font-extrabold tracking-tight text-white font-mono">
-                  {wallet ? wallet.balance.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '5.000,00'}
+                <span className="text-4xl sm:text-5xl font-extrabold tracking-tight text-white font-mono tabular-nums">
+                  {wallet ? wallet.balance.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}
                 </span>
                 <span className="text-2xl sm:text-3xl font-bold text-[#c5a880]">Ɱ</span>
               </div>
 
               <p className="text-xs text-slate-300 flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-[#c5a880]" />
-                Credito solidale immediato assegnato: <strong>5.000,00 Ɱ</strong>
+                Dotazione solidale di ingresso: <strong className="font-mono tabular-nums">5.000,00 Ɱ</strong>
               </p>
             </div>
 
-            {/* QUICK ACTIONS ON CARD */}
-            <div className="flex items-center gap-3 pt-2 md:pt-0">
+            <div className="flex flex-wrap items-center gap-2.5 pt-2 md:pt-0">
               <button
+                type="button"
+                onClick={() => setActiveTab('listings')}
+                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs border border-white/15 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Store className="w-4 h-4 text-[#c5a880]" />
+                <span>Bacheca Baratto</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setActiveTab('pay')}
-                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl bg-[#c5a880] hover:bg-[#b3956e] text-[#0a1c3e] font-bold text-sm shadow-md transition-all active:scale-95 cursor-pointer"
+                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#c5a880] hover:bg-[#b3956e] text-[#0a1c3e] font-bold text-xs whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ScanLine className="w-4 h-4" />
                 <span>Paga / Scambia</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => setActiveTab('receive')}
-                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl bg-white/10 hover:bg-white/20 text-white font-bold text-sm border border-white/15 transition-all active:scale-95 cursor-pointer backdrop-blur-xs"
+                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs border border-white/15 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <QrCode className="w-4 h-4 text-[#c5a880]" />
-                <span>Ricevi Valore</span>
+                <span>Ricevi QR</span>
               </button>
             </div>
           </div>
 
-          {/* REFERRAL PROGRESS BAR SECTION */}
           <div className="mt-6 pt-5 border-t border-white/10">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs mb-2">
               <div className="flex items-center gap-2 text-slate-300">
                 <Users className="w-4 h-4 text-[#c5a880]" />
                 <span>
-                  Obiettivo Solidale: <strong>{currentReferrals} / {referralTarget}</strong> cittadini invitati
+                  Obiettivo Solidale: <strong className="font-mono tabular-nums">{currentReferrals} / {referralTarget}</strong> cittadini invitati
                 </span>
               </div>
               <span className="font-semibold text-[#c5a880]">
-                {wallet?.referral_bonus_awarded 
-                  ? '✓ Bonus +5.000 Ɱ Riconosciuto!' 
+                {wallet?.referral_bonus_awarded
+                  ? '✓ Bonus +5.000 Ɱ Riconosciuto!'
                   : `Mancano ${Math.max(0, referralTarget - currentReferrals)} iscritti per altri +5.000 Ɱ`}
               </span>
             </div>
 
             <div className="w-full bg-white/10 rounded-full h-2.5 overflow-hidden">
-              <div 
+              <div
                 className="bg-gradient-to-r from-[#c5a880] to-amber-300 h-2.5 rounded-full transition-all duration-500"
                 style={{ width: `${referralPercent}%` }}
               />
@@ -779,66 +1042,33 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
         </div>
 
         {/* NAVIGATION TABS */}
-        <div className="flex items-center gap-1.5 p-1 bg-white rounded-2xl border border-slate-200/80 shadow-xs mb-8 overflow-x-auto no-scrollbar">
-          <button
-            onClick={() => setActiveTab('overview')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-              activeTab === 'overview'
-                ? 'bg-[#0a1c3e] text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <History className="w-4 h-4" />
-            <span>I Miei Baratti</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('pay')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-              activeTab === 'pay'
-                ? 'bg-[#0a1c3e] text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <ScanLine className="w-4 h-4 text-[#c5a880]" />
-            <span>Paga (Scansiona QR)</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('receive')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-              activeTab === 'receive'
-                ? 'bg-[#0a1c3e] text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <QrCode className="w-4 h-4 text-[#c5a880]" />
-            <span>Ricevi (Mostra QR)</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('ledger')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-              activeTab === 'ledger'
-                ? 'bg-[#0a1c3e] text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <Globe className="w-4 h-4 text-emerald-600" />
-            <span>Registro Pubblico Trasparente</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('referrals')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-              activeTab === 'referrals'
-                ? 'bg-[#0a1c3e] text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <Users className="w-4 h-4 text-indigo-600" />
-            <span>Inviti (+5.000 Ɱ)</span>
-          </button>
+        <div className="flex items-center gap-1.5 p-1 bg-white rounded-2xl border border-slate-200 mb-7 overflow-x-auto no-scrollbar">
+          {[
+            { id: 'overview', label: 'I Miei Baratti', icon: History, accent: '' },
+            { id: 'listings', label: 'Bacheca Baratto', icon: Store, accent: 'text-[#c5a880]' },
+            { id: 'pay', label: 'Paga (QR)', icon: ScanLine, accent: 'text-[#c5a880]' },
+            { id: 'receive', label: 'Ricevi (QR)', icon: QrCode, accent: 'text-[#c5a880]' },
+            { id: 'ledger', label: 'Registro Pubblico', icon: Globe, accent: 'text-emerald-600' },
+            { id: 'referrals', label: 'Inviti (+5.000 Ɱ)', icon: Users, accent: 'text-indigo-600' }
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id as any)}
+                className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isActive
+                    ? 'bg-[#0a1c3e] text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                }`}
+              >
+                <Icon className={`w-4 h-4 ${isActive ? '' : tab.accent}`} />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* TAB 1: OVERVIEW & PERSONAL TRANSACTIONS */}
@@ -847,26 +1077,36 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h2 className="text-lg font-bold text-[#0a1c3e]">Storico Operazioni Personali</h2>
-                <p className="text-xs text-slate-500">I beni e servizi che hai scambiato all'interno della comunità sovrana</p>
+                <p className="text-xs text-slate-500">
+                  I beni e servizi scambiati all&apos;interno della comunità sovrana
+                </p>
               </div>
 
-              {/* Filter pills */}
               <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 self-start sm:self-auto text-xs">
                 <button
+                  type="button"
                   onClick={() => setTxFilter('all')}
-                  className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${txFilter === 'all' ? 'bg-[#0a1c3e] text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+                  className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                    txFilter === 'all' ? 'bg-[#0a1c3e] text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
                 >
                   Tutte ({transactions.length})
                 </button>
                 <button
+                  type="button"
                   onClick={() => setTxFilter('received')}
-                  className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${txFilter === 'received' ? 'bg-emerald-700 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+                  className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                    txFilter === 'received' ? 'bg-emerald-700 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
                 >
                   Ricevuti
                 </button>
                 <button
+                  type="button"
                   onClick={() => setTxFilter('sent')}
-                  className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${txFilter === 'sent' ? 'bg-amber-700 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+                  className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                    txFilter === 'sent' ? 'bg-amber-700 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
                 >
                   Inviati
                 </button>
@@ -874,39 +1114,52 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
             </div>
 
             {isLoading ? (
-              <div className="bg-white rounded-2xl p-12 text-center border border-slate-200/80">
+              <div className="bg-white rounded-2xl p-10 text-center border border-slate-200">
                 <RefreshCw className="w-6 h-6 animate-spin text-[#c5a880] mx-auto mb-2" />
-                <p className="text-xs text-slate-500">Caricamento transazioni Mondial in corso...</p>
+                <p className="text-xs text-slate-500">Caricamento movimenti Mondial da PostgreSQL Neon...</p>
               </div>
             ) : filteredTransactions.length === 0 ? (
-              <div className="bg-white rounded-3xl p-12 text-center border border-slate-200/80 shadow-xs space-y-3">
-                <div className="w-14 h-14 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+              <div className="bg-white rounded-2xl p-10 text-center border border-slate-200 space-y-3">
+                <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200 text-slate-400 flex items-center justify-center mx-auto">
                   <History className="w-6 h-6" />
                 </div>
                 <h3 className="font-bold text-slate-800 text-sm">Nessuna transazione trovata</h3>
                 <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                  Non hai ancora effettuato scambi con questo filtro. Prova a scambiare valore con un altro cittadino tramite QR code.
+                  Esplora la Bacheca Baratto oppure scambia valore direttamente tramite QR Code.
                 </p>
-                <button
-                  onClick={() => setActiveTab('pay')}
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-[#0a1c3e] text-white rounded-xl text-xs font-bold shadow-xs hover:bg-[#142d5c] transition-colors cursor-pointer"
-                >
-                  <ScanLine className="w-4 h-4 text-[#c5a880]" />
-                  Inizia il tuo primo baratto
-                </button>
+                <div className="flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('listings')}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-[#0a1c3e] text-white rounded-xl text-xs font-bold hover:bg-[#142d5c] transition-colors cursor-pointer"
+                  >
+                    <Store className="w-4 h-4 text-[#c5a880]" />
+                    <span>Esplora Bacheca</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('pay')}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-white border border-slate-200 text-[#0a1c3e] rounded-xl text-xs font-bold hover:bg-slate-50 transition-colors cursor-pointer"
+                  >
+                    <ScanLine className="w-4 h-4" />
+                    <span>Paga P2P</span>
+                  </button>
+                </div>
               </div>
             ) : (
-              <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs divide-y divide-slate-100 overflow-hidden">
+              <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
                 {filteredTransactions.map((tx) => {
                   const isReceived = tx.receiver_code === wallet?.citizen_code;
                   return (
                     <div key={tx.tx_hash} className="p-4 sm:p-5 flex items-center justify-between gap-4 hover:bg-slate-50/80 transition-colors">
                       <div className="flex items-center gap-3.5 min-w-0">
-                        <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
-                          isReceived 
-                            ? 'bg-emerald-50 text-emerald-600 border border-emerald-200' 
-                            : 'bg-amber-50 text-amber-600 border border-amber-200'
-                        }`}>
+                        <div
+                          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                            isReceived
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-amber-50 text-amber-700 border-amber-200'
+                          }`}
+                        >
                           {isReceived ? <ArrowDownLeft className="w-5 h-5" /> : <ArrowUpRight className="w-5 h-5" />}
                         </div>
                         <div className="min-w-0">
@@ -914,28 +1167,29 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
                             <span className="font-bold text-sm text-slate-900 truncate">
                               {isReceived ? `Da: ${tx.sender_name}` : `A: ${tx.receiver_name}`}
                             </span>
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700">
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
                               {tx.category}
                             </span>
                           </div>
-                          <p className="text-xs text-slate-600 line-clamp-1 mt-0.5 font-medium">
-                            {tx.description}
-                          </p>
-                          <div className="flex items-center gap-3 text-[10px] text-slate-400 mt-1 font-mono">
+                          <p className="text-xs text-slate-600 line-clamp-1 mt-0.5 font-medium">{tx.description}</p>
+                          <div className="flex items-center gap-3 text-[10px] text-slate-400 mt-1 font-mono tabular-nums">
                             <span>{new Date(tx.created_at).toLocaleString('it-IT')}</span>
                             <span>•</span>
-                            <span className="truncate max-w-[120px]">{tx.tx_hash}</span>
+                            <span className="truncate max-w-[140px]">{tx.tx_hash}</span>
                           </div>
                         </div>
                       </div>
 
                       <div className="text-right shrink-0">
-                        <span className={`text-base font-extrabold font-mono ${isReceived ? 'text-emerald-600' : 'text-slate-800'}`}>
-                          {isReceived ? '+' : '-'}{tx.amount.toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ
+                        <span
+                          className={`text-base font-extrabold font-mono tabular-nums ${
+                            isReceived ? 'text-emerald-700' : 'text-slate-900'
+                          }`}
+                        >
+                          {isReceived ? '+' : '-'}
+                          {tx.amount.toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ
                         </span>
-                        <div className="text-[10px] text-emerald-600 font-medium">
-                          Convalidato ✓
-                        </div>
+                        <div className="text-[10px] text-emerald-700 font-semibold">Convalidato ✓</div>
                       </div>
                     </div>
                   );
@@ -944,254 +1198,309 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
             )}
 
             {/* SECURITY PIN MANAGEMENT BOX */}
-            <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-800">
+                <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-800 shrink-0">
                   <ShieldCheck className="w-5 h-5" />
                 </div>
                 <div>
-                  <h4 className="text-sm font-bold text-slate-900">PIN di Sicurezza Dispositivo</h4>
+                  <h4 className="text-sm font-bold text-slate-900">PIN di Sicurezza Dispositivo (Obbligatorio)</h4>
                   <p className="text-xs text-slate-500">
-                    {wallet?.has_pin 
-                      ? 'Il tuo PIN a 4 cifre è attivo per autorizzare i pagamenti con QR.' 
-                      : 'Proteggi i tuoi Mondial impostando un PIN a 4 cifre per le autorizzazioni.'}
+                    {wallet?.has_pin
+                      ? 'Il tuo PIN personale (4–6 cifre) è attivo e protegge ogni pagamento o acquisto.'
+                      : 'Imposta subito il PIN a 4–6 cifre per sbloccare trasferimenti P2P e acquisti in bacheca.'}
                   </p>
                 </div>
               </div>
               <button
-                onClick={() => setIsPinModalOpen(true)}
-                className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs transition-colors self-start sm:self-auto cursor-pointer border border-slate-300"
+                type="button"
+                onClick={openPinModal}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs transition-colors self-start sm:self-auto cursor-pointer border border-slate-200 whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
               >
-                <KeyRound className="w-3.5 h-3.5 inline-block mr-1.5" />
-                {wallet?.has_pin ? 'Modifica PIN' : 'Imposta PIN'}
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>{wallet?.has_pin ? 'Modifica PIN' : 'Imposta PIN'}</span>
               </button>
             </div>
           </div>
         )}
 
-        {/* TAB 2: PAY / SCAN QR CODE */}
+        {/* TAB 2: BACHECA BARATTO SOLIDALE */}
+        {activeTab === 'listings' && (
+          <BachecaBarattoPanel
+            wallet={wallet}
+            sessionToken={sessionToken}
+            onOpenPinSetup={openPinModal}
+            onPurchaseSuccess={async (result) => {
+              setTransferSuccessTx(result.transaction);
+              await loadWalletData(true);
+              loadPublicLedger();
+            }}
+            onReplyToRequest={(listing: MondialListing) => {
+              setRecipientCode(listing.seller_code);
+              setTransferCategory(listing.category);
+              setTransferAmount(String(listing.price_mondial));
+              setTransferDescription(`Proposta per richiesta bacheca: ${listing.title}`.slice(0, 120));
+              transferIdempRef.current = createTransferIdempotencyKey();
+              setActiveTab('pay');
+            }}
+            onSessionExpired={handleSessionExpired}
+            onNotify={showNotice}
+          />
+        )}
+
+        {/* TAB 3: PAY / SCAN QR CODE */}
         {activeTab === 'pay' && (
           <div className="max-w-xl mx-auto space-y-6">
-            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-sm space-y-6">
+            <div className="bg-white rounded-2xl p-6 sm:p-8 border border-slate-200 space-y-6">
               <div className="text-center space-y-1">
-                <div className="w-12 h-12 rounded-2xl bg-[#0a1c3e] text-[#c5a880] flex items-center justify-center mx-auto mb-2 shadow-sm">
+                <div className="w-12 h-12 rounded-2xl bg-[#0a1c3e] text-[#c5a880] flex items-center justify-center mx-auto mb-2">
                   <ScanLine className="w-6 h-6" />
                 </div>
                 <h2 className="text-lg font-bold text-[#0a1c3e]">Paga o Scambia Valore (Mondial)</h2>
-                <p className="text-xs text-slate-500">Scansiona il QR code di un altro cittadino oppure inserisci il suo codice</p>
+                <p className="text-xs text-slate-500">
+                  Scansiona il QR code di un altro cittadino approvato oppure inserisci il suo codice
+                </p>
               </div>
 
-              {/* CAMERA SCAN BUTTON */}
-              <button
-                type="button"
-                onClick={() => setIsScannerOpen(true)}
-                className="w-full py-4 rounded-2xl bg-gradient-to-r from-[#0a1c3e] to-[#142d5c] hover:from-[#112347] hover:to-[#1a3870] text-white font-bold text-sm shadow-md flex items-center justify-center gap-2.5 active:scale-98 transition-all cursor-pointer border border-[#c5a880]/30"
-              >
-                <Camera className="w-5 h-5 text-[#c5a880]" />
-                <span>Apri Fotocamera per Scansionare QR</span>
-              </button>
+              {!wallet?.has_pin ? (
+                <div className="p-5 rounded-2xl bg-rose-50 border border-rose-200 text-center space-y-3">
+                  <KeyRound className="w-8 h-8 text-rose-600 mx-auto" />
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-bold text-rose-950">PIN Dispositivo Obbligatorio</h3>
+                    <p className="text-xs text-rose-900/90">
+                      Per la sicurezza del tuo saldo, imposta un PIN numerico a 4–6 cifre prima di effettuare pagamenti P2P.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openPinModal}
+                    className="min-h-[42px] px-5 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-bold text-xs cursor-pointer"
+                  >
+                    Imposta PIN Adesso
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setIsScannerOpen(true)}
+                    className="w-full py-3.5 rounded-xl bg-[#0a1c3e] hover:bg-[#142d5c] text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <Camera className="w-4 h-4 text-[#c5a880]" />
+                    <span>Apri Fotocamera per Scansionare QR</span>
+                  </button>
 
-              <div className="relative flex py-1 items-center">
-                <div className="flex-grow border-t border-slate-200"></div>
-                <span className="shrink-0 mx-4 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">oppure compila manualmente</span>
-                <div className="flex-grow border-t border-slate-200"></div>
-              </div>
-
-              <form onSubmit={handleTransferSubmit} className="space-y-4">
-                {/* RECIPIENT CITIZEN CODE */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                    Codice Cittadino Destinatario *
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      required
-                      placeholder="es. NWS-IT-2025-0012 oppure username"
-                      value={recipientCode}
-                      onChange={(e) => setRecipientCode(e.target.value.toUpperCase())}
-                      className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#0a1c3e] focus:border-transparent uppercase"
-                    />
-                    {isLookingUpRecipient && (
-                      <div className="absolute right-3 top-3">
-                        <RefreshCw className="w-4 h-4 animate-spin text-slate-400" />
-                      </div>
-                    )}
+                  <div className="relative flex py-1 items-center">
+                    <div className="flex-grow border-t border-slate-200" />
+                    <span className="shrink-0 mx-4 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                      oppure compila manualmente
+                    </span>
+                    <div className="flex-grow border-t border-slate-200" />
                   </div>
 
-                  {recipientLookup && (
-                    <div className={`mt-1.5 text-xs flex items-center gap-1.5 font-medium ${recipientLookup.found ? 'text-emerald-700' : 'text-amber-700'}`}>
-                      {recipientLookup.found ? (
+                  {transferError && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{transferError}</span>
+                    </div>
+                  )}
+
+                  <form onSubmit={handleTransferSubmit} className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                        Codice Cittadino Destinatario *
+                      </label>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          required
+                          placeholder="es. NWS-IT-2025-0012 oppure username"
+                          value={recipientCode}
+                          onChange={(e) => {
+                            setRecipientCode(e.target.value.toUpperCase());
+                            transferIdempRef.current = createTransferIdempotencyKey();
+                          }}
+                          className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#0a1c3e] uppercase"
+                        />
+                        {isLookingUpRecipient && (
+                          <div className="absolute right-3 top-3.5">
+                            <RefreshCw className="w-4 h-4 animate-spin text-slate-400" />
+                          </div>
+                        )}
+                      </div>
+
+                      {recipientLookup && (
+                        <div
+                          className={`mt-1.5 text-xs flex items-center gap-1.5 font-medium ${
+                            recipientLookup.found ? 'text-emerald-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {recipientLookup.found ? (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              <span>
+                                Destinatario approvato: <strong>{recipientLookup.name}</strong>
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                              <span>Cittadino non trovato o non approvato nell&apos;Anagrafe Sovrana.</span>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between items-center mb-1.5">
+                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                          Importo di Valore (Ɱ) *
+                        </label>
+                        <span className="text-xs text-slate-500 font-mono tabular-nums">
+                          Saldo: <strong>{wallet.balance.toFixed(2)} Ɱ</strong>
+                        </span>
+                      </div>
+                      <div className="relative">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          max={wallet.balance}
+                          required
+                          placeholder="0.00"
+                          value={transferAmount}
+                          onChange={(e) => {
+                            setTransferAmount(e.target.value);
+                            transferIdempRef.current = createTransferIdempotencyKey();
+                          }}
+                          className="w-full px-4 py-3 pr-12 rounded-xl border border-slate-200 text-lg font-bold font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0a1c3e] text-slate-900"
+                        />
+                        <span className="absolute right-4 top-3.5 text-lg font-bold text-[#c5a880]">Ɱ</span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                        Categoria di Baratto Solidale *
+                      </label>
+                      <select
+                        value={transferCategory}
+                        onChange={(e) => setTransferCategory(e.target.value as BarterCategory)}
+                        className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a1c3e] bg-white text-slate-800"
+                      >
+                        {BARTER_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                        Causale Obbligatoria (Bene o Servizio) *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="es. 3 kg di frutta biologica, 2 ore di consulenza..."
+                        value={transferDescription}
+                        onChange={(e) => setTransferDescription(e.target.value)}
+                        className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a1c3e] text-slate-800"
+                      />
+                    </div>
+
+                    <div className="bg-amber-50/70 p-4 rounded-xl border border-amber-200 space-y-2">
+                      <label className="block text-xs font-bold text-amber-950 uppercase tracking-wider">
+                        PIN di Sicurezza Dispositivo (4–6 cifre) *
+                      </label>
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        pattern="[0-9]{4,6}"
+                        maxLength={6}
+                        required
+                        placeholder="••••"
+                        value={transferPin}
+                        onChange={(e) => setTransferPin(e.target.value.replace(/\D/g, ''))}
+                        className="w-full px-4 py-2.5 rounded-xl border border-amber-300 text-center text-xl tracking-[0.3em] font-mono focus:outline-none focus:ring-2 focus:ring-amber-500 bg-white"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={isTransferring || recipientLookup?.found === false}
+                      className="w-full min-h-[46px] py-3 rounded-xl bg-[#0a1c3e] hover:bg-[#142d5c] text-white font-bold text-xs transition-colors disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
+                    >
+                      {isTransferring ? (
                         <>
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>Destinatario verificato: <strong>{recipientLookup.name}</strong></span>
+                          <RefreshCw className="w-4 h-4 animate-spin text-[#c5a880]" />
+                          <span>Esecuzione trasferimento...</span>
                         </>
                       ) : (
                         <>
-                          <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
-                          <span>Codice non trovato nell'anagrafe: verrà registrato al primo accredito.</span>
+                          <Check className="w-4 h-4 text-[#c5a880]" />
+                          <span>Conferma Addebito ed Esegui Baratto</span>
                         </>
                       )}
-                    </div>
-                  )}
-                </div>
-
-                {/* AMOUNT INPUT */}
-                <div>
-                  <div className="flex justify-between items-center mb-1.5">
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                      Importo di Valore (Ɱ) *
-                    </label>
-                    <span className="text-xs text-slate-500 font-mono">
-                      Saldo: <strong>{wallet?.balance.toFixed(2)} Ɱ</strong>
-                    </span>
-                  </div>
-                  <div className="relative">
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0.01"
-                      max={wallet?.balance || 50000}
-                      required
-                      placeholder="0.00"
-                      value={transferAmount}
-                      onChange={(e) => setTransferAmount(e.target.value)}
-                      className="w-full px-4 py-3 pr-12 rounded-xl border border-slate-200 text-lg font-bold font-mono focus:outline-none focus:ring-2 focus:ring-[#0a1c3e] focus:border-transparent text-slate-900"
-                    />
-                    <span className="absolute right-4 top-3.5 text-lg font-bold text-[#c5a880]">
-                      Ɱ
-                    </span>
-                  </div>
-                </div>
-
-                {/* MANDATORY BARTER CATEGORY */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                    Categoria di Baratto Solidale *
-                  </label>
-                  <select
-                    value={transferCategory}
-                    onChange={(e) => setTransferCategory(e.target.value as BarterCategory)}
-                    className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a1c3e] focus:border-transparent bg-white text-slate-800"
-                  >
-                    {BARTER_CATEGORIES.map(cat => (
-                      <option key={cat} value={cat}>{cat}</option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* MANDATORY BARTER DESCRIPTION */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                    Causale Obbligatoria (Bene o Servizio) *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="es. 3 kg di frutta biologica, 2 ore di consulenza tecnica..."
-                    value={transferDescription}
-                    onChange={(e) => setTransferDescription(e.target.value)}
-                    className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a1c3e] focus:border-transparent text-slate-800"
-                  />
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    La causale è richiesta per garantire l'etica dello scambio e la conformità al baratto solidale.
-                  </p>
-                </div>
-
-                {/* PIN AUTHORIZATION IF SET */}
-                {wallet?.has_pin && (
-                  <div className="bg-amber-50/70 p-4 rounded-2xl border border-amber-200/80 space-y-2">
-                    <label className="block text-xs font-bold text-amber-950 uppercase tracking-wider">
-                      PIN di Sicurezza Dispositivo *
-                    </label>
-                    <input
-                      type="password"
-                      maxLength={6}
-                      required
-                      placeholder="••••"
-                      value={transferPin}
-                      onChange={(e) => setTransferPin(e.target.value)}
-                      className="w-full px-4 py-2.5 rounded-xl border border-amber-300 text-center text-xl tracking-[0.3em] font-mono focus:outline-none focus:ring-2 focus:ring-amber-500 bg-white"
-                    />
-                    <p className="text-[10px] text-amber-800 text-center">
-                      Inserisci il PIN per autorizzare l'addebito sul tuo portafoglio.
-                    </p>
-                  </div>
-                )}
-
-                {/* SUBMIT BUTTON */}
-                <button
-                  type="submit"
-                  disabled={isTransferring}
-                  className="w-full py-4 rounded-2xl bg-[#0a1c3e] hover:bg-[#142d5c] text-white font-bold text-sm shadow-md transition-all active:scale-98 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
-                >
-                  {isTransferring ? (
-                    <>
-                      <RefreshCw className="w-4 h-4 animate-spin text-[#c5a880]" />
-                      <span>Esecuzione trasferimento...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Check className="w-4 h-4 text-[#c5a880]" />
-                      <span>Conferma Addebito ed Esegui Baratto</span>
-                    </>
-                  )}
-                </button>
-              </form>
+                    </button>
+                  </form>
+                </>
+              )}
             </div>
           </div>
         )}
 
-        {/* TAB 3: RECEIVE VALUE / SHOW QR CODE */}
+        {/* TAB 4: RECEIVE VALUE / SHOW QR CODE */}
         {activeTab === 'receive' && (
           <div className="max-w-md mx-auto space-y-6">
-            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-sm text-center space-y-5">
+            <div className="bg-white rounded-2xl p-6 sm:p-8 border border-slate-200 text-center space-y-5">
               <div className="space-y-1">
-                <span className="px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#c5a880]/20 text-[#0a1c3e]">
+                <span className="px-3 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider bg-[#c5a880]/20 text-[#0a1c3e]">
                   Ricevi Pagamento o Valore
                 </span>
                 <h2 className="text-xl font-bold text-[#0a1c3e] pt-1">Mostra il tuo QR Code</h2>
                 <p className="text-xs text-slate-500">
-                  L'altro cittadino potrà scansionarlo direttamente con la fotocamera del suo telefono per accreditarti i Mondial.
+                  L&apos;altro cittadino potrà scansionarlo direttamente con la fotocamera per accreditarti i Mondial.
                 </p>
               </div>
 
-              {/* QR CODE CONTAINER */}
-              <div className="p-4 bg-white rounded-3xl border-2 border-slate-100 shadow-inner inline-block mx-auto relative group">
+              <div className="p-4 bg-white rounded-2xl border border-slate-200 inline-block mx-auto">
                 {receiveQrUrl ? (
-                  <img 
-                    src={receiveQrUrl} 
-                    alt="QR Code Mondial" 
-                    className="w-64 h-64 mx-auto rounded-xl object-contain shadow-xs"
+                  <img
+                    src={receiveQrUrl}
+                    alt="QR Code Mondial"
+                    className="w-60 h-60 mx-auto rounded-xl object-contain"
                   />
                 ) : (
-                  <div className="w-64 h-64 bg-slate-100 rounded-xl flex items-center justify-center text-slate-400">
+                  <div className="w-60 h-60 bg-slate-100 rounded-xl flex items-center justify-center text-slate-400">
                     <RefreshCw className="w-8 h-8 animate-spin" />
                   </div>
                 )}
               </div>
 
-              {/* CITIZEN CODE BADGE */}
-              <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200 flex items-center justify-between">
-                <div className="text-left font-mono text-xs">
-                  <span className="text-[10px] text-slate-400 uppercase tracking-widest block font-sans">Tuo Codice Cittadino</span>
-                  <span className="font-bold text-slate-800">{wallet?.citizen_code || 'NWS-SOV-001'}</span>
+              <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                <div className="text-left font-mono text-xs min-w-0">
+                  <span className="text-[10px] text-slate-400 uppercase tracking-widest block font-sans">
+                    Tuo Codice Cittadino
+                  </span>
+                  <span className="font-bold text-slate-800 truncate block">{wallet?.citizen_code || 'NWS-CIT'}</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => {
-                    navigator.clipboard.writeText(wallet?.citizen_code || 'NWS-SOV-001');
+                    navigator.clipboard.writeText(wallet?.citizen_code || '');
                     setCopiedCode(true);
                     setTimeout(() => setCopiedCode(false), 2000);
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-[#0a1c3e] flex items-center gap-1.5 transition-colors cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-[#0a1c3e] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>{copiedCode ? 'Copiato' : 'Copia'}</span>
                 </button>
               </div>
 
-              {/* OPTIONAL PRE-FILLED AMOUNT & DESCRIPTION */}
               <div className="pt-2 text-left space-y-3">
                 <details className="text-xs group">
                   <summary className="font-semibold text-[#0a1c3e] hover:text-[#c5a880] cursor-pointer flex items-center gap-1.5 py-1">
@@ -1200,22 +1509,18 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
                   </summary>
                   <div className="pt-3 space-y-3">
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                        Importo richiesto (Ɱ)
-                      </label>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">Importo richiesto (Ɱ)</label>
                       <input
                         type="number"
                         step="0.01"
                         placeholder="Lascia vuoto per importo libero"
                         value={receiveAmount}
                         onChange={(e) => setReceiveAmount(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono tabular-nums"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                        Causale suggerita
-                      </label>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">Causale suggerita</label>
                       <input
                         type="text"
                         placeholder="es. Fornitura legna da ardere..."
@@ -1231,7 +1536,7 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
           </div>
         )}
 
-        {/* TAB 4: PUBLIC TRANSPARENT LEDGER */}
+        {/* TAB 5: PUBLIC TRANSPARENT LEDGER */}
         {activeTab === 'ledger' && (
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1241,26 +1546,27 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
                   <span>Registro Pubblico Trasparente dei Baratti</span>
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Transazioni solidali consultabili pubblicamente con codici dei cittadini anonimizzati a tutela della privacy
+                  Transazioni solidali consultabili pubblicamente con codici anonimizzati a tutela della privacy
                 </p>
               </div>
 
               <button
+                type="button"
                 onClick={loadPublicLedger}
-                className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 hover:text-slate-900 text-xs font-semibold flex items-center gap-1.5 transition-colors self-start sm:self-auto cursor-pointer shadow-2xs"
+                className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 hover:text-slate-900 text-xs font-semibold flex items-center gap-1.5 transition-colors self-start sm:self-auto cursor-pointer whitespace-nowrap shrink-0"
               >
                 <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
                 <span>Aggiorna Registro</span>
               </button>
             </div>
 
-            <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200/80">
+                <table className="w-full text-left text-xs min-w-[650px]">
+                  <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200">
                     <tr>
                       <th className="py-3.5 px-4 font-mono">ID Transazione</th>
-                      <th className="py-3.5 px-4">Mittente (Anonimizzato)</th>
+                      <th className="py-3.5 px-4">Mittente</th>
                       <th className="py-3.5 px-4">Destinatario</th>
                       <th className="py-3.5 px-4">Categoria</th>
                       <th className="py-3.5 px-4">Causale Baratto</th>
@@ -1281,24 +1587,20 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
                           <td className="py-3.5 px-4 font-mono font-medium text-slate-600">
                             {row.tx_hash.slice(0, 16)}...
                           </td>
-                          <td className="py-3.5 px-4 font-mono text-slate-800">
-                            {row.masked_sender}
-                          </td>
-                          <td className="py-3.5 px-4 font-mono text-slate-800">
-                            {row.masked_receiver}
-                          </td>
+                          <td className="py-3.5 px-4 font-mono text-slate-800">{row.masked_sender}</td>
+                          <td className="py-3.5 px-4 font-mono text-slate-800">{row.masked_receiver}</td>
                           <td className="py-3.5 px-4">
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700">
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
                               {row.category}
                             </span>
                           </td>
                           <td className="py-3.5 px-4 text-slate-700 font-medium max-w-xs truncate" title={row.description}>
                             {row.description}
                           </td>
-                          <td className="py-3.5 px-4 text-right font-mono font-bold text-[#0a1c3e]">
+                          <td className="py-3.5 px-4 text-right font-mono tabular-nums font-bold text-[#0a1c3e]">
                             {row.amount.toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ
                           </td>
-                          <td className="py-3.5 px-4 text-slate-400 whitespace-nowrap">
+                          <td className="py-3.5 px-4 text-slate-400 font-mono tabular-nums whitespace-nowrap">
                             {new Date(row.created_at).toLocaleDateString('it-IT')}
                           </td>
                         </tr>
@@ -1311,46 +1613,43 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
           </div>
         )}
 
-        {/* TAB 5: REFERRALS / INVITATIONS */}
+        {/* TAB 6: REFERRALS / INVITATIONS */}
         {activeTab === 'referrals' && citizen && (
           <ReferralProgramPanel
             citizen={{
               ...citizen,
               citizenCode: wallet?.citizen_code || citizen.citizenCode
             }}
+            sessionToken={sessionToken}
             walletReferralCount={wallet?.referral_count}
             walletBonusAwarded={wallet?.referral_bonus_awarded}
             onGoToRegister={onGoToRegister}
           />
         )}
-
       </div>
 
       {/* MODAL: CAMERA QR SCANNER */}
       {isScannerOpen && (
         <div className="fixed inset-0 z-50 bg-black/90 flex flex-col items-center justify-center p-4">
-          <div className="w-full max-w-md bg-slate-900 rounded-3xl overflow-hidden border border-slate-700 shadow-2xl relative text-white">
+          <div className="w-full max-w-md bg-slate-900 rounded-2xl overflow-hidden border border-slate-700 relative text-white">
             <div className="p-4 border-b border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Camera className="w-5 h-5 text-[#c5a880]" />
                 <span className="font-bold text-sm">Scansiona QR Code Cittadino</span>
               </div>
               <button
+                type="button"
                 onClick={() => setIsScannerOpen(false)}
-                className="p-1 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
+                className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <div className="relative aspect-square w-full bg-black flex items-center justify-center overflow-hidden">
-              <video
-                ref={videoRef}
-                className="absolute inset-0 w-full h-full object-cover"
-              />
+              <video ref={videoRef} className="absolute inset-0 w-full h-full object-cover" />
               <canvas ref={canvasRef} className="hidden" />
 
-              {/* Viewfinder Target Graphic */}
               <div className="relative z-10 w-64 h-64 border-2 border-[#c5a880] rounded-3xl flex items-center justify-center pointer-events-none shadow-[0_0_0_9999px_rgba(0,0,0,0.5)]">
                 <div className="w-full h-0.5 bg-red-500/80 animate-pulse" />
               </div>
@@ -1360,8 +1659,9 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
                   <AlertCircle className="w-8 h-8 text-amber-500" />
                   <p className="text-xs text-slate-300">{scannerCameraError}</p>
                   <button
+                    type="button"
                     onClick={() => setIsScannerOpen(false)}
-                    className="px-4 py-2 bg-white/10 rounded-xl text-xs font-semibold hover:bg-white/20 transition-colors"
+                    className="px-4 py-2 bg-white/10 rounded-xl text-xs font-semibold hover:bg-white/20 transition-colors cursor-pointer"
                   >
                     Chiudi e inserisci manualmente
                   </button>
@@ -1370,7 +1670,7 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
             </div>
 
             <div className="p-4 text-center text-xs text-slate-400">
-              Inquadra il QR code generato dal dispositivo dell'altro cittadino
+              Inquadra il QR code generato dal dispositivo dell&apos;altro cittadino
             </div>
           </div>
         </div>
@@ -1379,50 +1679,50 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
       {/* MODAL: SUCCESSFUL TRANSACTION RECEIPT */}
       {transferSuccessTx && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-3xl p-6 sm:p-8 shadow-2xl border border-emerald-200 text-center space-y-5 animate-in fade-in zoom-in-95 duration-200">
-            <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto shadow-xs">
-              <CheckCircle2 className="w-10 h-10" />
+          <div className="w-full max-w-md bg-white rounded-2xl p-6 sm:p-8 border border-emerald-200 text-center space-y-5">
+            <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+              <CheckCircle2 className="w-9 h-9" />
             </div>
 
             <div className="space-y-1">
               <span className="text-xs font-bold text-emerald-700 uppercase tracking-wider">
-                Baratto Confermato con Successo!
+                Baratto Confermato con Successo
               </span>
-              <h3 className="text-2xl font-extrabold text-[#0a1c3e] font-mono">
+              <h3 className="text-2xl font-extrabold text-[#0a1c3e] font-mono tabular-nums">
                 -{transferSuccessTx.amount.toFixed(2)} Ɱ
               </h3>
               <p className="text-xs text-slate-500">
-                L'importo è stato addebitato e accreditato istantaneamente al destinatario.
+                L&apos;importo è stato regolato e accreditato istantaneamente al destinatario.
               </p>
             </div>
 
-            {/* RECEIPT DETAILS */}
-            <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200 text-left text-xs space-y-2">
-              <div className="flex justify-between">
+            <div className="bg-slate-50 rounded-xl p-4 border border-slate-200 text-left text-xs space-y-2">
+              <div className="flex justify-between gap-2">
                 <span className="text-slate-500">Destinatario:</span>
                 <span className="font-bold text-slate-800">{transferSuccessTx.receiver_name}</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="text-slate-500">Codice:</span>
                 <span className="font-mono text-slate-700">{transferSuccessTx.receiver_code}</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="text-slate-500">Categoria:</span>
                 <span className="font-semibold text-slate-800">{transferSuccessTx.category}</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="text-slate-500">Causale:</span>
                 <span className="text-slate-800 font-medium truncate max-w-[200px]">{transferSuccessTx.description}</span>
               </div>
-              <div className="flex justify-between pt-1 border-t border-slate-200 text-[10px]">
+              <div className="flex justify-between gap-2 pt-1.5 border-t border-slate-200 text-[10px]">
                 <span className="text-slate-400">ID Transazione:</span>
-                <span className="font-mono text-slate-500">{transferSuccessTx.tx_hash}</span>
+                <span className="font-mono text-slate-500 truncate max-w-[200px]">{transferSuccessTx.tx_hash}</span>
               </div>
             </div>
 
             <button
+              type="button"
               onClick={() => setTransferSuccessTx(null)}
-              className="w-full py-3.5 rounded-xl bg-[#0a1c3e] text-white font-bold text-xs hover:bg-[#142d5c] transition-colors cursor-pointer"
+              className="w-full py-3 rounded-xl bg-[#0a1c3e] text-white font-bold text-xs hover:bg-[#142d5c] transition-colors cursor-pointer"
             >
               Chiudi e Torna al Portafoglio
             </button>
@@ -1430,55 +1730,80 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
         </div>
       )}
 
-      {/* MODAL: SET SECURITY PIN */}
+      {/* MODAL: SET / UPDATE SECURITY PIN */}
       {isPinModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl border border-slate-200 text-center space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-800 flex items-center justify-center mx-auto">
+          <div className="w-full max-w-sm bg-white rounded-2xl p-6 border border-slate-200 text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 flex items-center justify-center mx-auto">
               <KeyRound className="w-6 h-6" />
             </div>
 
             <div className="space-y-1">
-              <h3 className="text-base font-bold text-slate-900">Imposta PIN di Sicurezza</h3>
+              <h3 className="text-base font-bold text-slate-900">
+                {wallet?.has_pin ? 'Modifica PIN di Sicurezza' : 'Imposta PIN di Sicurezza'}
+              </h3>
               <p className="text-xs text-slate-500">
-                Verrà richiesto dal dispositivo per confermare ogni transazione in uscita.
+                PIN numerico obbligatorio (4–6 cifre) richiesto su ogni pagamento P2P e acquisto in bacheca.
               </p>
             </div>
 
             {pinError && (
-              <div className="p-2.5 bg-red-50 text-red-700 text-xs rounded-xl border border-red-200">
+              <div className="p-2.5 bg-rose-50 text-rose-800 text-xs rounded-xl border border-rose-200 text-left">
                 {pinError}
               </div>
             )}
 
             <form onSubmit={handleSavePin} className="space-y-3 text-left">
+              {wallet?.has_pin && (
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                    PIN Attuale *
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    pattern="[0-9]{4,6}"
+                    maxLength={6}
+                    required
+                    placeholder="••••"
+                    value={currentPinInput}
+                    onChange={(e) => setCurrentPinInput(e.target.value.replace(/\D/g, ''))}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-center text-lg tracking-[0.25em] font-mono focus:outline-none focus:ring-2 focus:ring-[#0a1c3e]"
+                  />
+                </div>
+              )}
+
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                  Nuovo PIN (min. 4 cifre)
+                  Nuovo PIN (4–6 cifre) *
                 </label>
                 <input
                   type="password"
+                  inputMode="numeric"
+                  pattern="[0-9]{4,6}"
                   maxLength={6}
                   required
                   placeholder="••••"
                   value={newPin}
-                  onChange={(e) => setNewPin(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-center text-lg tracking-[0.25em] font-mono focus:ring-2 focus:ring-[#0a1c3e]"
+                  onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-center text-lg tracking-[0.25em] font-mono focus:outline-none focus:ring-2 focus:ring-[#0a1c3e]"
                 />
               </div>
 
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                  Conferma PIN
+                  Conferma Nuovo PIN *
                 </label>
                 <input
                   type="password"
+                  inputMode="numeric"
+                  pattern="[0-9]{4,6}"
                   maxLength={6}
                   required
                   placeholder="••••"
                   value={confirmPin}
-                  onChange={(e) => setConfirmPin(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-center text-lg tracking-[0.25em] font-mono focus:ring-2 focus:ring-[#0a1c3e]"
+                  onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, ''))}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-center text-lg tracking-[0.25em] font-mono focus:outline-none focus:ring-2 focus:ring-[#0a1c3e]"
                 />
               </div>
 
@@ -1503,9 +1828,7 @@ export default function MondialWallet({ onGoToRegister, onGoToDemocracy }: Mondi
         </div>
       )}
 
-      {/* MODAL: QUICK CITIZEN LOGIN */}
       {loginModalNode}
-
     </div>
   );
 }
