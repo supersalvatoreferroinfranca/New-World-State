@@ -71,13 +71,25 @@ export function createSaltedPinRecord(pin: string): { pinHash: string; pinSalt: 
   };
 }
 
+export function hasUsablePinHash(row?: { pin_hash?: string | null } | null): boolean {
+  const raw = row && row.pin_hash ? String(row.pin_hash).trim() : '';
+  if (!raw || raw.toLowerCase() === 'null' || raw.toLowerCase() === 'undefined') {
+    return false;
+  }
+  if (raw.startsWith('pbkdf2$')) {
+    const parts = raw.split('$');
+    return parts.length === 3 && Boolean(parts[1]) && Boolean(parts[2]);
+  }
+  return /^[a-f0-9]{64}$/i.test(raw);
+}
+
 export function verifyPinAgainstRow(
   pin: string,
   row: { pin_hash?: string | null; pin_salt?: string | null }
 ): { valid: boolean; needsUpgrade: boolean } {
   const clean = (pin || '').trim();
-  const storedHash = row.pin_hash || '';
-  if (!storedHash || !clean) {
+  const storedHash = row.pin_hash ? String(row.pin_hash).trim() : '';
+  if (!storedHash || !clean || !hasUsablePinHash(row)) {
     return { valid: false, needsUpgrade: false };
   }
 
@@ -487,7 +499,7 @@ export async function getOrCreateWallet(
     citizen_code: effectiveCode,
     citizen_name: citizenName || 'Cittadino Sovrano',
     balance: parseFloat(walletData.balance),
-    has_pin: Boolean(walletData.pin_hash),
+    has_pin: hasUsablePinHash(walletData),
     pin_locked_until: walletData.pin_locked_until || null,
     referral_count: walletData.referral_count || 0,
     referral_bonus_awarded: Boolean(walletData.referral_bonus_awarded),
@@ -502,13 +514,15 @@ export async function getOrCreateWallet(
 }
 
 /**
- * Imposta o aggiorna il PIN numerico obbligatorio (4-6 cifre) con hashing PBKDF2-SHA256 salato per singolo wallet
+ * Imposta o aggiorna il PIN numerico obbligatorio (4-6 cifre) con hashing PBKDF2-SHA256 salato per singolo wallet.
+ * Se il portafoglio ha già un PIN attivo, accetta sia il currentPin che una verifica alternativa via OTP Email / Password Cittadinanza (resetSecret).
  */
 export async function setWalletPin(
   dbPool: any,
   citizenId: number,
   pin: string,
-  currentPin?: string
+  currentPin?: string,
+  resetSecret?: string
 ): Promise<{ success: boolean; message: string }> {
   requireDb(dbPool);
   const cleanPin = (pin || '').trim();
@@ -529,20 +543,54 @@ export async function setWalletPin(
   }
 
   const walletRow = wRes.rows[0];
-  if (walletRow.pin_hash) {
-    assertNotPinLocked(walletRow);
-    if (!currentPin || !currentPin.trim()) {
-      throw new Error('Inserisci il PIN attuale per poterlo modificare.');
-    }
-    const { valid } = verifyPinAgainstRow(currentPin, walletRow);
-    if (!valid) {
-      const nextCount = await recordFailedPinAttempt(dbPool, walletRow.id, walletRow.pin_failed_attempts || 0);
-      const remaining = Math.max(0, MAX_PIN_ATTEMPTS - nextCount);
-      throw new Error(
-        remaining > 0
-          ? `PIN attuale non corretto (${remaining} ${remaining === 1 ? 'tentativo rimasto' : 'tentativi rimasti'}).`
-          : `PIN temporaneamente bloccato per ${PIN_LOCK_MINUTES} minuti dopo troppi tentativi errati.`
-      );
+  if (hasUsablePinHash(walletRow)) {
+    const cleanResetSecret = (resetSecret || '').trim();
+    if (cleanResetSecret) {
+      let citAuthRes;
+      try {
+        citAuthRes = await dbPool.query(
+          `SELECT id, otp_code
+           FROM citizens
+           WHERE id = $1
+             AND (
+               password = $2
+               OR (otp_code IS NOT NULL AND otp_code = $2 AND (otp_expires_at IS NULL OR otp_expires_at > NOW()))
+             )
+           LIMIT 1`,
+          [citizenId, cleanResetSecret]
+        );
+      } catch {
+        citAuthRes = await dbPool.query(
+          `SELECT id
+           FROM citizens
+           WHERE id = $1 AND password = $2
+           LIMIT 1`,
+          [citizenId, cleanResetSecret]
+        );
+      }
+      if (citAuthRes.rows.length === 0) {
+        throw new Error('Codice Email temporaneo o password di cittadinanza non validi.');
+      }
+      if (citAuthRes.rows[0].otp_code && citAuthRes.rows[0].otp_code === cleanResetSecret) {
+        await dbPool
+          .query(`UPDATE citizens SET otp_code = NULL, otp_expires_at = NULL WHERE id = $1`, [citizenId])
+          .catch(() => {});
+      }
+    } else {
+      assertNotPinLocked(walletRow);
+      if (!currentPin || !currentPin.trim()) {
+        throw new Error('Inserisci il PIN attuale oppure verifica con Codice Email / Password per impostare il nuovo PIN.');
+      }
+      const { valid } = verifyPinAgainstRow(currentPin, walletRow);
+      if (!valid) {
+        const nextCount = await recordFailedPinAttempt(dbPool, walletRow.id, walletRow.pin_failed_attempts || 0);
+        const remaining = Math.max(0, MAX_PIN_ATTEMPTS - nextCount);
+        throw new Error(
+          remaining > 0
+            ? `PIN attuale non corretto (${remaining} ${remaining === 1 ? 'tentativo rimasto' : 'tentativi rimasti'}). Usa "Verifica con Email / Password" se non lo ricordi.`
+            : `PIN temporaneamente bloccato per ${PIN_LOCK_MINUTES} minuti. Usa la verifica tramite Email / Password per reimpostarlo subito.`
+        );
+      }
     }
   }
 
@@ -680,7 +728,7 @@ async function executeAtomicSettlement(
     const senderRow = sRes.rows[0];
 
     // 2. PIN obbligatorio su ogni trasferimento / acquisto
-    if (!senderRow.pin_hash) {
+    if (!hasUsablePinHash(senderRow)) {
       throw new Error('Devi prima impostare il PIN dispositivo (4–6 cifre) prima di autorizzare pagamenti.');
     }
     assertNotPinLocked(senderRow);
@@ -1311,7 +1359,7 @@ export async function getMondialAdminDashboard(dbPool: any): Promise<MondialAdmi
         c.email,
         COALESCE(c.status, 'approved') AS status,
         w.balance,
-        (w.pin_hash IS NOT NULL) AS has_pin,
+        w.pin_hash,
         COALESCE(w.referral_count, 0)::int AS referral_count,
         COALESCE(w.referral_bonus_awarded, FALSE) AS referral_bonus_awarded,
         w.created_at,
@@ -1352,7 +1400,7 @@ export async function getMondialAdminDashboard(dbPool: any): Promise<MondialAdmi
       email: r.email || null,
       status: r.status || 'approved',
       balance: parseFloat(r.balance || '0'),
-      has_pin: Boolean(r.has_pin),
+      has_pin: hasUsablePinHash(r),
       referral_count: Number(r.referral_count || 0),
       referral_bonus_awarded: Boolean(r.referral_bonus_awarded),
       created_at: r.created_at,
@@ -1516,3 +1564,33 @@ export async function syncWalletsToInitialEndowment(dbPool: any): Promise<{
     client.release();
   }
 }
+
+/**
+ * Azzera il PIN dispositivo del portafoglio cittadino (azione amministrativa di sblocco)
+ */
+export async function resetCitizenWalletPin(
+  dbPool: any,
+  citizenId: number
+): Promise<{ success: boolean; citizenCode: string; message: string }> {
+  requireDb(dbPool);
+  const res = await dbPool.query(
+    `UPDATE nws_mondial_wallets
+     SET pin_hash = NULL,
+         pin_salt = NULL,
+         pin_failed_attempts = 0,
+         pin_locked_until = NULL,
+         updated_at = NOW()
+     WHERE citizen_id = $1
+     RETURNING citizen_code`,
+    [citizenId]
+  );
+  if (res.rows.length === 0) {
+    throw new Error('Portafoglio cittadino non trovato.');
+  }
+  return {
+    success: true,
+    citizenCode: String(res.rows[0].citizen_code || '').toUpperCase(),
+    message: 'PIN del portafoglio azzerato. Il cittadino potrà creare subito il nuovo PIN al prossimo accesso.'
+  };
+}
+

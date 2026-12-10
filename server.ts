@@ -43,6 +43,7 @@ import {
   getMondialAdminDashboard,
   adjustCitizenWalletBalance,
   syncWalletsToInitialEndowment,
+  resetCitizenWalletPin,
   setWalletPin,
   executeMondialTransfer,
   getPublicMondialLedger,
@@ -1638,6 +1639,72 @@ async function startServer() {
       }
     });
 
+    // POST /api/mondial/request-pin-reset: Invia codice temporaneo via email per impostare/reimpostare il PIN
+    apiRouter.post('/mondial/request-pin-reset', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
+      try {
+        const authCitizen = await requireAuthenticatedApprovedCitizen(req, res);
+        if (!authCitizen) return;
+
+        const userEmail = String(authCitizen.record?.email || '').trim();
+        const userPhone = String(authCitizen.record?.phoneNumber || authCitizen.record?.phone_number || '').trim();
+        const hasEmail = userEmail.includes('@');
+        const tempCode = (hasEmail ? 'NWS-' : 'SMS-') + Math.floor(100000 + Math.random() * 900000);
+
+        await dbPool.query('ALTER TABLE citizens ADD COLUMN IF NOT EXISTS otp_code TEXT');
+        await dbPool.query('ALTER TABLE citizens ADD COLUMN IF NOT EXISTS otp_expires_at TIMESTAMP WITH TIME ZONE');
+        await dbPool.query(
+          `UPDATE citizens SET otp_code = $1, otp_expires_at = NOW() + INTERVAL '15 minutes' WHERE id = $2`,
+          [tempCode, authCitizen.id]
+        );
+
+        if (hasEmail) {
+          const emailHtml = `
+            <div style="font-family: sans-serif; max-width: 650px; margin: 0 auto; padding: 30px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 20px; color: #1e293b; line-height: 1.6;">
+              <div style="text-align: center; margin-bottom: 24px;">
+                <span style="font-size: 11px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.15em; color: #b45309; display: block; margin-bottom: 4px;">Federazione di New World State</span>
+                <h2 style="font-family: Georgia, serif; font-size: 22px; color: #011d4e; margin: 0;">Codice Verifica PIN Portafoglio Mondial</h2>
+              </div>
+              <p style="font-size: 14px; color: #334155;">Inserisci questo codice temporaneo (valido 15 minuti) per impostare o reimpostare il PIN numerico del tuo Portafoglio Mondial:</p>
+              <div style="background-color: #f1f5f9; border: 1px dashed #cbd5e1; border-radius: 12px; padding: 20px; text-align: center; margin: 20px 0;">
+                <div style="font-family: monospace; font-size: 32px; letter-spacing: 0.05em; font-weight: bold; color: #0284c7;">
+                  ${tempCode}
+                </div>
+              </div>
+            </div>
+          `;
+          await sendLocalSmtpEmail({
+            to: userEmail,
+            subject: 'Codice Verifica PIN Portafoglio Mondial - New World State',
+            html: emailHtml
+          });
+          return res.json({
+            success: true,
+            channel: 'email',
+            maskedTarget: userEmail.replace(/(.{2})(.*)(@.*)/, '$1***$3'),
+            message: 'Abbiamo inviato un codice di verifica alla tua email registrata.'
+          });
+        }
+
+        if (userPhone) {
+          return res.json({
+            success: true,
+            channel: 'phone',
+            tempPassword: tempCode,
+            message: 'Codice temporaneo generato per il recupero PIN.'
+          });
+        }
+
+        return res.status(400).json({
+          success: false,
+          message: 'Nessun indirizzo email associato al profilo. Usa la tua Password Cittadinanza o contatta l\'amministrazione.'
+        });
+      } catch (err: any) {
+        console.error('[MONDIAL-PIN-RESET-OTP-ERR]', err.message);
+        return res.status(500).json({ success: false, message: err.message });
+      }
+    });
+
     // POST /api/mondial/set-pin: Imposta o modifica il PIN numerico obbligatorio (4-6 cifre)
     apiRouter.post('/mondial/set-pin', async (req, res) => {
       if (!dbPool) return proxyToProductionWorker(req, res);
@@ -1645,13 +1712,19 @@ async function startServer() {
         const authCitizen = await requireAuthenticatedApprovedCitizen(req, res);
         if (!authCitizen) return;
 
-        const { pin, currentPin } = req.body || {};
+        const { pin, currentPin, resetSecret } = req.body || {};
         if (!pin) {
           return res.status(400).json({ success: false, message: 'Inserisci il nuovo PIN di sicurezza (4–6 cifre).' });
         }
 
         await ensureMondialTables(dbPool);
-        const result = await setWalletPin(dbPool, authCitizen.id, String(pin), currentPin ? String(currentPin) : undefined);
+        const result = await setWalletPin(
+          dbPool,
+          authCitizen.id,
+          String(pin),
+          currentPin ? String(currentPin) : undefined,
+          resetSecret ? String(resetSecret) : undefined
+        );
         return res.json(result);
       } catch (err: any) {
         console.error('[MONDIAL-PIN-ERR]', err.message);
@@ -1972,18 +2045,39 @@ async function startServer() {
       if (!dbPool) return proxyToProductionWorker(req, res);
       try {
         await ensureMondialTables(dbPool);
-        const { citizenId, deltaAmount, reason } = req.body || {};
-        if (!citizenId || isNaN(Number(citizenId))) {
+        const body = req.body || {};
+        const resolvedCitizenId = Number(body.citizenId ?? body.citizen_id);
+        const resolvedDelta = Number(body.deltaAmount ?? body.delta);
+        const reason = String(body.reason || '');
+        if (!resolvedCitizenId || isNaN(resolvedCitizenId)) {
           return res.status(400).json({ success: false, message: 'ID cittadino non valido.' });
         }
         const result = await adjustCitizenWalletBalance(dbPool, {
-          citizenId: Number(citizenId),
-          deltaAmount: Number(deltaAmount),
-          reason: String(reason || '')
+          citizenId: resolvedCitizenId,
+          deltaAmount: resolvedDelta,
+          reason
         });
         return res.json(result);
       } catch (err: any) {
         console.error('[ADMIN-MONDIAL-ADJUST-ERR]', err.message);
+        return res.status(400).json({ success: false, message: err.message });
+      }
+    });
+
+    // POST /api/admin/mondial/reset-pin: Azzera il PIN di un portafoglio cittadino
+    apiRouter.post('/admin/mondial/reset-pin', async (req, res) => {
+      if (!dbPool) return proxyToProductionWorker(req, res);
+      try {
+        await ensureMondialTables(dbPool);
+        const body = req.body || {};
+        const resolvedCitizenId = Number(body.citizenId ?? body.citizen_id);
+        if (!resolvedCitizenId || isNaN(resolvedCitizenId)) {
+          return res.status(400).json({ success: false, message: 'ID cittadino non valido.' });
+        }
+        const result = await resetCitizenWalletPin(dbPool, resolvedCitizenId);
+        return res.json(result);
+      } catch (err: any) {
+        console.error('[ADMIN-MONDIAL-RESET-PIN-ERR]', err.message);
         return res.status(400).json({ success: false, message: err.message });
       }
     });

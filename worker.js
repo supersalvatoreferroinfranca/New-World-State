@@ -148,10 +148,20 @@ async function createWorkerSaltedPin(pin) {
   };
 }
 
+function hasUsableWorkerPinHash(row) {
+  const raw = row && row.pin_hash ? String(row.pin_hash).trim() : '';
+  if (!raw || raw.toLowerCase() === 'null' || raw.toLowerCase() === 'undefined') return false;
+  if (raw.startsWith('pbkdf2$')) {
+    const parts = raw.split('$');
+    return parts.length === 3 && Boolean(parts[1]) && Boolean(parts[2]);
+  }
+  return /^[a-f0-9]{64}$/i.test(raw);
+}
+
 async function verifyWorkerPinRow(pin, row) {
   const clean = (pin || '').trim();
-  const storedHash = row && row.pin_hash ? String(row.pin_hash) : '';
-  if (!storedHash || !clean) return { valid: false, needsUpgrade: false };
+  const storedHash = row && row.pin_hash ? String(row.pin_hash).trim() : '';
+  if (!storedHash || !clean || !hasUsableWorkerPinHash(row)) return { valid: false, needsUpgrade: false };
 
   if (storedHash.startsWith('pbkdf2$')) {
     const parts = storedHash.split('$');
@@ -8692,7 +8702,7 @@ Genera una risposta in formato JSON con questi due campi:
           if (senderRows.length === 0) throw new Error('Portafoglio del mittente non trovato.');
           const senderRow = senderRows[0];
 
-          if (!senderRow.pin_hash) {
+          if (!hasUsableWorkerPinHash(senderRow)) {
             throw new Error('Devi prima impostare il PIN dispositivo (4–6 cifre) prima di autorizzare pagamenti.');
           }
           assertWorkerPinNotLocked(senderRow);
@@ -8920,7 +8930,7 @@ Genera una risposta in formato JSON con questi due campi:
                   c.email,
                   COALESCE(c.status, 'approved') AS status,
                   w.balance,
-                  (w.pin_hash IS NOT NULL) AS has_pin,
+                  w.pin_hash,
                   COALESCE(w.referral_count, 0)::int AS referral_count,
                   COALESCE(w.referral_bonus_awarded, FALSE) AS referral_bonus_awarded,
                   w.created_at,
@@ -8957,7 +8967,7 @@ Genera una risposta in formato JSON con questi due campi:
                 email: r.email || null,
                 status: r.status || 'approved',
                 balance: parseFloat(r.balance || '0'),
-                has_pin: Boolean(r.has_pin),
+                has_pin: hasUsableWorkerPinHash(r),
                 referral_count: Number(r.referral_count || 0),
                 referral_bonus_awarded: Boolean(r.referral_bonus_awarded),
                 created_at: r.created_at,
@@ -9018,8 +9028,8 @@ Genera una risposta in formato JSON con questi due campi:
             const adminErr = requireWorkerAdmin();
             if (adminErr) return adminErr;
             const body = await request.json().catch(() => ({}));
-            const citizenId = Number(body.citizenId);
-            const delta = Math.round(Number(body.deltaAmount) * 100) / 100;
+            const citizenId = Number(body.citizenId ?? body.citizen_id);
+            const delta = Math.round(Number(body.deltaAmount ?? body.delta) * 100) / 100;
             const reason = String(body.reason || '').trim().slice(0, 240);
 
             if (!citizenId || isNaN(citizenId)) {
@@ -9072,6 +9082,36 @@ Genera una risposta in formato JSON con questi due campi:
               success: true,
               newBalance: parseFloat(updRows[0].balance),
               transaction: mapWorkerTxRow(txRows[0])
+            });
+          }
+
+          // POST /api/admin/mondial/reset-pin
+          if (url.pathname === '/api/admin/mondial/reset-pin' && request.method === 'POST') {
+            const adminErr = requireWorkerAdmin();
+            if (adminErr) return adminErr;
+            const body = await request.json().catch(() => ({}));
+            const citizenId = Number(body.citizenId ?? body.citizen_id);
+            if (!citizenId || isNaN(citizenId)) {
+              return jsonResponse({ success: false, message: 'ID cittadino non valido.' }, 400);
+            }
+            const updRows = await queryDbStrict(
+              `UPDATE nws_mondial_wallets
+               SET pin_hash = NULL,
+                   pin_salt = NULL,
+                   pin_failed_attempts = 0,
+                   pin_locked_until = NULL,
+                   updated_at = NOW()
+               WHERE citizen_id = $1
+               RETURNING citizen_code`,
+              [citizenId]
+            );
+            if (updRows.length === 0) {
+              return jsonResponse({ success: false, message: 'Portafoglio cittadino non trovato.' }, 404);
+            }
+            return jsonResponse({
+              success: true,
+              citizenCode: String(updRows[0].citizen_code || '').toUpperCase(),
+              message: 'PIN del portafoglio azzerato. Il cittadino potrà impostarne subito uno nuovo.'
             });
           }
 
@@ -9227,7 +9267,7 @@ Genera una risposta in formato JSON con questi due campi:
                 citizen_code: effectiveCode,
                 citizen_name: c.name,
                 balance: parseFloat(wData.balance),
-                has_pin: Boolean(wData.pin_hash),
+                has_pin: hasUsableWorkerPinHash(wData),
                 pin_locked_until: wData.pin_locked_until || null,
                 referral_count: wData.referral_count || 0,
                 referral_bonus_awarded: Boolean(wData.referral_bonus_awarded),
@@ -9236,6 +9276,70 @@ Genera una risposta in formato JSON con questi due campi:
               },
               transactions: txRows.map(mapWorkerTxRow)
             });
+          }
+
+          // POST /api/mondial/request-pin-reset
+          if (url.pathname === '/api/mondial/request-pin-reset' && request.method === 'POST') {
+            const auth = await requireApprovedWorkerCitizen();
+            if (auth.error) return auth.error;
+
+            const cRows = await queryDbStrict(
+              `SELECT id, email, "phoneNumber", phone_number FROM citizens WHERE id = $1 LIMIT 1`,
+              [auth.citizen.id]
+            );
+            if (cRows.length === 0) {
+              return jsonResponse({ success: false, message: 'Profilo cittadino non trovato.' }, 404);
+            }
+            const userEmail = String(cRows[0].email || '').trim();
+            const userPhone = String(cRows[0].phoneNumber || cRows[0].phone_number || '').trim();
+            const hasEmail = userEmail.includes('@');
+            const tempCode = (hasEmail ? 'NWS-' : 'SMS-') + Math.floor(100000 + Math.random() * 900000);
+
+            await queryDbStrict('ALTER TABLE citizens ADD COLUMN IF NOT EXISTS otp_code TEXT');
+            await queryDbStrict('ALTER TABLE citizens ADD COLUMN IF NOT EXISTS otp_expires_at TIMESTAMP WITH TIME ZONE');
+            await queryDbStrict(
+              `UPDATE citizens SET otp_code = $1, otp_expires_at = NOW() + INTERVAL '15 minutes' WHERE id = $2`,
+              [tempCode, auth.citizen.id]
+            );
+
+            if (hasEmail) {
+              const emailHtml = `
+                <div style="font-family: sans-serif; max-width: 650px; margin: 0 auto; padding: 30px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 20px; color: #1e293b; line-height: 1.6;">
+                  <div style="text-align: center; margin-bottom: 24px;">
+                    <span style="font-size: 11px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.15em; color: #b45309; display: block; margin-bottom: 4px;">Federazione di New World State</span>
+                    <h2 style="font-family: Georgia, serif; font-size: 22px; color: #011d4e; margin: 0;">Codice Verifica PIN Portafoglio Mondial</h2>
+                  </div>
+                  <p style="font-size: 14px; color: #334155;">Inserisci questo codice temporaneo (valido 15 minuti) per impostare o reimpostare il PIN numerico del tuo Portafoglio Mondial:</p>
+                  <div style="background-color: #f1f5f9; border: 1px dashed #cbd5e1; border-radius: 12px; padding: 20px; text-align: center; margin: 20px 0;">
+                    <div style="font-family: monospace; font-size: 32px; letter-spacing: 0.05em; font-weight: bold; color: #0284c7;">
+                      ${tempCode}
+                    </div>
+                  </div>
+                </div>
+              `;
+              await sendEmail(userEmail, 'Codice Verifica PIN Portafoglio Mondial - New World State', emailHtml, env)
+                .catch(e => console.warn('[MONDIAL-PIN-OTP-EMAIL-FAILED]', e));
+              return jsonResponse({
+                success: true,
+                channel: 'email',
+                maskedTarget: userEmail.replace(/(.{2})(.*)(@.*)/, '$1***$3'),
+                message: 'Abbiamo inviato un codice di verifica alla tua email registrata.'
+              });
+            }
+
+            if (userPhone) {
+              return jsonResponse({
+                success: true,
+                channel: 'phone',
+                tempPassword: tempCode,
+                message: 'Codice temporaneo generato per il recupero PIN.'
+              });
+            }
+
+            return jsonResponse({
+              success: false,
+              message: 'Nessuna email associata al profilo. Usa la Password Cittadinanza o contatta l\'amministrazione.'
+            }, 400);
           }
 
           // POST /api/mondial/set-pin
@@ -9257,22 +9361,50 @@ Genera una risposta in formato JSON con questi due campi:
             }
             const wRow = wRows[0];
 
-            if (wRow.pin_hash) {
-              assertWorkerPinNotLocked(wRow);
-              const cur = String(body.currentPin || '').trim();
-              if (!cur) {
-                return jsonResponse({ success: false, message: 'Inserisci il PIN attuale per poterlo modificare.' }, 400);
-              }
-              const { valid } = await verifyWorkerPinRow(cur, wRow);
-              if (!valid) {
-                const nextCount = await recordWorkerPinFail(wRow.id, wRow.pin_failed_attempts || 0);
-                const remaining = Math.max(0, MONDIAL_MAX_PIN_ATTEMPTS - nextCount);
-                return jsonResponse({
-                  success: false,
-                  message: remaining > 0
-                    ? `PIN attuale non corretto (${remaining} ${remaining === 1 ? 'tentativo rimasto' : 'tentativi rimasti'}).`
-                    : `PIN temporaneamente bloccato per ${MONDIAL_PIN_LOCK_MINUTES} minuti.`
-                }, 400);
+            if (hasUsableWorkerPinHash(wRow)) {
+              const cleanResetSecret = String(body.resetSecret || '').trim();
+              if (cleanResetSecret) {
+                let citAuthRows;
+                try {
+                  citAuthRows = await queryDbStrict(
+                    `SELECT id, otp_code FROM citizens
+                     WHERE id = $1
+                       AND (
+                         password = $2
+                         OR (otp_code IS NOT NULL AND otp_code = $2 AND (otp_expires_at IS NULL OR otp_expires_at > NOW()))
+                       )
+                     LIMIT 1`,
+                    [auth.citizen.id, cleanResetSecret]
+                  );
+                } catch {
+                  citAuthRows = await queryDbStrict(
+                    `SELECT id FROM citizens WHERE id = $1 AND password = $2 LIMIT 1`,
+                    [auth.citizen.id, cleanResetSecret]
+                  );
+                }
+                if (citAuthRows.length === 0) {
+                  return jsonResponse({ success: false, message: 'Codice Email temporaneo o password di cittadinanza non validi.' }, 400);
+                }
+                if (citAuthRows[0].otp_code && citAuthRows[0].otp_code === cleanResetSecret) {
+                  await queryDbStrict(`UPDATE citizens SET otp_code = NULL, otp_expires_at = NULL WHERE id = $1`, [auth.citizen.id]).catch(() => {});
+                }
+              } else {
+                assertWorkerPinNotLocked(wRow);
+                const cur = String(body.currentPin || '').trim();
+                if (!cur) {
+                  return jsonResponse({ success: false, message: 'Inserisci il PIN attuale oppure verifica con Codice Email / Password.' }, 400);
+                }
+                const { valid } = await verifyWorkerPinRow(cur, wRow);
+                if (!valid) {
+                  const nextCount = await recordWorkerPinFail(wRow.id, wRow.pin_failed_attempts || 0);
+                  const remaining = Math.max(0, MONDIAL_MAX_PIN_ATTEMPTS - nextCount);
+                  return jsonResponse({
+                    success: false,
+                    message: remaining > 0
+                      ? `PIN attuale non corretto (${remaining} ${remaining === 1 ? 'tentativo rimasto' : 'tentativi rimasti'}). Usa "Verifica con Email / Password" se non lo ricordi.`
+                      : `PIN temporaneamente bloccato per ${MONDIAL_PIN_LOCK_MINUTES} minuti. Usa la verifica tramite Email / Password per reimpostarlo subito.`
+                  }, 400);
+                }
               }
             }
 

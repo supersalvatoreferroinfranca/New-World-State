@@ -147,6 +147,11 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
   const [confirmPin, setConfirmPin] = useState<string>('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [isSavingPin, setIsSavingPin] = useState<boolean>(false);
+  const [pinResetMode, setPinResetMode] = useState<boolean>(false);
+  const [resetAuthSecret, setResetAuthSecret] = useState<string>('');
+  const [pinResetOtpMsg, setPinResetOtpMsg] = useState<string | null>(null);
+  const [pinResetTempPhoneCode, setPinResetTempPhoneCode] = useState<string | null>(null);
+  const [isSendingPinResetOtp, setIsSendingPinResetOtp] = useState<boolean>(false);
 
   // Filter for personal transactions
   const [txFilter, setTxFilter] = useState<'all' | 'received' | 'sent'>('all');
@@ -500,7 +505,84 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
     }
   };
 
-  // Save Security PIN (creates new or verifies currentPin before replacing)
+  // Request Email OTP to reset or initialize PIN when old PIN is unknown/absent
+  const handleRequestPinResetOtp = async () => {
+    setPinError(null);
+    setPinResetOtpMsg(null);
+    setPinResetTempPhoneCode(null);
+
+    if (!sessionToken) {
+      handleSessionExpired();
+      return;
+    }
+
+    setIsSendingPinResetOtp(true);
+    try {
+      const res = await safeFetch('/api/mondial/request-pin-reset', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`
+        },
+        body: JSON.stringify({})
+      });
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      const shouldFallbackToPreflight =
+        res.status === 404 || data?.message === 'Fallback OK';
+
+      if (shouldFallbackToPreflight) {
+        const identifier = citizen?.citizenCode || citizen?.username || citizen?.email || '';
+        if (!identifier) {
+          setPinError('Identificativo cittadino non disponibile per l\'invio del codice email.');
+          return;
+        }
+        const preRes = await safeFetch('/api/democracy/preflight', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            usernameOrCode: identifier,
+            forceEmailOtp: true
+          })
+        });
+        const preData = await preRes.json().catch(() => ({}));
+        if (preRes.ok && preData.success) {
+          if (preData.mode === 'temp-phone' && preData.tempPassword) {
+            setPinResetTempPhoneCode(preData.tempPassword);
+            setPinResetOtpMsg('Codice temporaneo generato per il tuo profilo.');
+          } else {
+            const dest = preData.maskedTarget || citizen?.email || 'tua email registrata';
+            setPinResetOtpMsg(`Codice di verifica inviato a ${dest}. Controlla la casella email e inseriscilo qui sotto.`);
+          }
+          return;
+        }
+        setPinError(preData.message || 'Impossibile inviare il codice di verifica via email.');
+        return;
+      }
+
+      if (res.ok && data.success) {
+        if (data.channel === 'phone' && data.tempPassword) {
+          setPinResetTempPhoneCode(data.tempPassword);
+          setPinResetOtpMsg('Codice temporaneo generato per il tuo profilo.');
+        } else {
+          const dest = data.maskedTarget || citizen?.email || 'tua email registrata';
+          setPinResetOtpMsg(`Codice di verifica inviato a ${dest}. Controlla la casella email e inseriscilo qui sotto.`);
+        }
+      } else {
+        setPinError(data.message || 'Impossibile inviare il codice di verifica.');
+      }
+    } catch (err: any) {
+      setPinError('Errore di connessione: ' + (err?.message || 'Impossibile inviare il codice'));
+    } finally {
+      setIsSendingPinResetOtp(false);
+    }
+  };
+
+  // Save Security PIN (creates new, verifies currentPin, or verifies resetSecret via email OTP/password)
   const handleSavePin = async (e: React.FormEvent) => {
     e.preventDefault();
     setPinError(null);
@@ -508,8 +590,12 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
       handleSessionExpired();
       return;
     }
-    if (wallet?.has_pin && !/^\d{4,6}$/.test(currentPinInput.trim())) {
-      setPinError('Inserisci il PIN attuale (4–6 cifre).');
+    if (wallet?.has_pin && !pinResetMode && !/^\d{4,6}$/.test(currentPinInput.trim())) {
+      setPinError('Inserisci il PIN attuale (4–6 cifre) oppure scegli la verifica via Email / Password.');
+      return;
+    }
+    if (wallet?.has_pin && pinResetMode && !resetAuthSecret.trim()) {
+      setPinError('Inserisci il codice temporaneo ricevuto via email oppure la tua Password Cittadinanza.');
       return;
     }
     if (!/^\d{4,6}$/.test(newPin.trim())) {
@@ -523,16 +609,24 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
 
     setIsSavingPin(true);
     try {
+      const payload: Record<string, string> = {
+        pin: newPin.trim()
+      };
+      if (wallet?.has_pin) {
+        if (pinResetMode) {
+          payload.resetSecret = resetAuthSecret.trim();
+        } else {
+          payload.currentPin = currentPinInput.trim();
+        }
+      }
+
       const res = await safeFetch('/api/mondial/set-pin', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${sessionToken}`
         },
-        body: JSON.stringify({
-          pin: newPin.trim(),
-          currentPin: wallet?.has_pin ? currentPinInput.trim() : undefined
-        })
+        body: JSON.stringify(payload)
       });
       if (res.status === 401) {
         handleSessionExpired();
@@ -544,6 +638,10 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
         setCurrentPinInput('');
         setNewPin('');
         setConfirmPin('');
+        setPinResetMode(false);
+        setResetAuthSecret('');
+        setPinResetOtpMsg(null);
+        setPinResetTempPhoneCode(null);
         await loadWalletData(true);
         showNotice({ type: 'success', text: 'PIN di sicurezza salvato e attivato sul tuo portafoglio.' });
       } else {
@@ -762,6 +860,10 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
     setCurrentPinInput('');
     setNewPin('');
     setConfirmPin('');
+    setPinResetMode(false);
+    setResetAuthSecret('');
+    setPinResetOtpMsg(null);
+    setPinResetTempPhoneCode(null);
     setIsPinModalOpen(true);
   };
 
@@ -1634,6 +1736,8 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
                       </label>
                       <input
                         type="password"
+                        name="nws-mondial-transfer-pin"
+                        autoComplete="new-password"
                         inputMode="numeric"
                         pattern="[0-9]{4,6}"
                         maxLength={6}
@@ -1953,14 +2057,18 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
       {/* MODAL: SET / UPDATE SECURITY PIN */}
       {isPinModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-white rounded-2xl p-6 border border-slate-200 text-center space-y-4">
+          <div className="w-full max-w-sm bg-white rounded-2xl p-6 border border-slate-200 text-center space-y-4 max-h-[92vh] overflow-y-auto">
             <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 flex items-center justify-center mx-auto">
               <KeyRound className="w-6 h-6" />
             </div>
 
             <div className="space-y-1">
               <h3 className="text-base font-bold text-slate-900">
-                {wallet?.has_pin ? 'Modifica PIN di Sicurezza' : 'Imposta PIN di Sicurezza'}
+                {pinResetMode
+                  ? 'Imposta o Reimposta PIN'
+                  : wallet?.has_pin
+                    ? 'Modifica PIN di Sicurezza'
+                    : 'Imposta PIN di Sicurezza'}
               </h3>
               <p className="text-xs text-slate-500">
                 PIN numerico obbligatorio (4–6 cifre) richiesto su ogni pagamento P2P e acquisto in bacheca.
@@ -1973,23 +2081,100 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
               </div>
             )}
 
-            <form onSubmit={handleSavePin} className="space-y-3 text-left">
-              {wallet?.has_pin && (
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                    PIN Attuale *
-                  </label>
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    pattern="[0-9]{4,6}"
-                    maxLength={6}
-                    required
-                    placeholder="••••"
-                    value={currentPinInput}
-                    onChange={(e) => setCurrentPinInput(e.target.value.replace(/\D/g, ''))}
-                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-center text-lg tracking-[0.25em] font-mono focus:outline-none focus:ring-2 focus:ring-[#0a1c3e]"
-                  />
+            <form onSubmit={handleSavePin} autoComplete="off" className="space-y-3 text-left">
+              {wallet?.has_pin && !pinResetMode && (
+                <div className="space-y-2">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                      PIN Attuale *
+                    </label>
+                    <input
+                      type="password"
+                      name="nws-mondial-current-pin"
+                      autoComplete="new-password"
+                      inputMode="numeric"
+                      pattern="[0-9]{4,6}"
+                      maxLength={6}
+                      required
+                      placeholder="••••"
+                      value={currentPinInput}
+                      onChange={(e) => setCurrentPinInput(e.target.value.replace(/\D/g, ''))}
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-center text-lg tracking-[0.25em] font-mono focus:outline-none focus:ring-2 focus:ring-[#0a1c3e]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPinResetMode(true);
+                      setPinError(null);
+                      setCurrentPinInput('');
+                      setResetAuthSecret('');
+                      setPinResetOtpMsg(null);
+                      setPinResetTempPhoneCode(null);
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[11px] font-bold text-amber-900 transition-colors cursor-pointer text-center"
+                  >
+                    Non hai mai impostato o non ricordi il vecchio PIN? Verifica via Email / Password
+                  </button>
+                </div>
+              )}
+
+              {wallet?.has_pin && pinResetMode && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Verifica la tua identità con un codice temporaneo inviato alla tua email oppure con la tua Password Cittadinanza.
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={handleRequestPinResetOtp}
+                    disabled={isSendingPinResetOtp}
+                    className="w-full py-2 px-3 rounded-xl bg-white hover:bg-sky-50 border border-sky-200 text-sky-900 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Mail className="w-3.5 h-3.5 text-sky-700" />
+                    <span>
+                      {isSendingPinResetOtp ? 'Invio codice in corso...' : 'Invia codice verifica via Email'}
+                    </span>
+                  </button>
+
+                  {pinResetOtpMsg && (
+                    <div className="p-2 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] text-emerald-900">
+                      {pinResetOtpMsg}
+                      {pinResetTempPhoneCode && (
+                        <div className="mt-1 font-mono font-bold text-xs text-[#0a1c3e]">
+                          Codice: {pinResetTempPhoneCode}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                      Codice Email o Password Cittadinanza *
+                    </label>
+                    <input
+                      type="text"
+                      name="nws-mondial-pin-reset-code"
+                      autoComplete="one-time-code"
+                      required
+                      placeholder="es. NWS-123456 oppure password"
+                      value={resetAuthSecret}
+                      onChange={(e) => setResetAuthSecret(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#0a1c3e] bg-white"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPinResetMode(false);
+                      setPinError(null);
+                      setResetAuthSecret('');
+                    }}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    ← Torna a inserimento con PIN attuale
+                  </button>
                 </div>
               )}
 
@@ -1999,6 +2184,8 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
                 </label>
                 <input
                   type="password"
+                  name="nws-mondial-new-pin"
+                  autoComplete="new-password"
                   inputMode="numeric"
                   pattern="[0-9]{4,6}"
                   maxLength={6}
@@ -2016,6 +2203,8 @@ export default function MondialWallet({ onGoToRegister }: MondialWalletProps) {
                 </label>
                 <input
                   type="password"
+                  name="nws-mondial-confirm-pin"
+                  autoComplete="new-password"
                   inputMode="numeric"
                   pattern="[0-9]{4,6}"
                   maxLength={6}

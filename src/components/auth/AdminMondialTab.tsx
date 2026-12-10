@@ -56,6 +56,10 @@ export default function AdminMondialTab({ adminPassword, onConfigUpdated }: Admi
   const [adjustError, setAdjustError] = useState<string | null>(null);
   const [isAdjusting, setIsAdjusting] = useState<boolean>(false);
 
+  // Reset PIN modal state
+  const [resetPinTarget, setResetPinTarget] = useState<MondialAdminWalletSummary | null>(null);
+  const [isResettingPin, setIsResettingPin] = useState<boolean>(false);
+
   const showToast = useCallback((type: 'success' | 'error', text: string) => {
     setFeedback({ type, text });
     setTimeout(() => {
@@ -139,7 +143,8 @@ export default function AdminMondialTab({ adminPassword, onConfigUpdated }: Admi
         })
       });
       const data = await res.json();
-      if (!res.ok || !data?.success || !data?.settings) {
+      const savedCfg = data?.config || data?.settings;
+      if (!res.ok || !data?.success || !savedCfg) {
         if (data?.message === 'Fallback OK') {
           setWorkerUpgradeNotice(true);
           return;
@@ -148,10 +153,10 @@ export default function AdminMondialTab({ adminPassword, onConfigUpdated }: Admi
       }
       showToast(
         'success',
-        `Impostazioni salvate! Nuova dotazione di ingresso: ${Number(data.settings.initial_balance).toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ.`
+        `Impostazioni salvate! Nuova dotazione di ingresso: ${Number(savedCfg.initial_balance).toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ.`
       );
       if (onConfigUpdated) {
-        onConfigUpdated(data.settings);
+        onConfigUpdated(savedCfg);
       }
       await loadDashboard();
     } catch (err: any) {
@@ -173,7 +178,9 @@ export default function AdminMondialTab({ adminPassword, onConfigUpdated }: Admi
         body: JSON.stringify({})
       });
       const data = await res.json();
-      if (!res.ok || !data?.success || data?.upgraded_wallets === undefined) {
+      const updatedCount = data?.walletsUpdated ?? data?.upgraded_wallets;
+      const creditedAmt = data?.totalCredited ?? data?.total_credited ?? 0;
+      if (!res.ok || !data?.success || updatedCount === undefined) {
         if (data?.message === 'Fallback OK') {
           setWorkerUpgradeNotice(true);
           setShowSyncConfirm(false);
@@ -184,8 +191,8 @@ export default function AdminMondialTab({ adminPassword, onConfigUpdated }: Admi
       setShowSyncConfirm(false);
       showToast(
         'success',
-        data.upgraded_wallets > 0
-          ? `Allineati ${data.upgraded_wallets} portafogli con +${Number(data.total_credited).toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ totali.`
+        updatedCount > 0
+          ? `Allineati ${updatedCount} portafogli con +${Number(creditedAmt).toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ totali.`
           : 'Tutti i portafogli esistenti risultano già allineati alla dotazione attuale.'
       );
       await loadDashboard();
@@ -236,13 +243,14 @@ export default function AdminMondialTab({ adminPassword, onConfigUpdated }: Admi
           'x-admin-password': adminPassword
         },
         body: JSON.stringify({
-          citizen_id: adjustTarget.citizen_id,
-          delta: Math.round(signedDelta * 100) / 100,
+          citizenId: adjustTarget.citizen_id,
+          deltaAmount: Math.round(signedDelta * 100) / 100,
           reason: cleanReason
         })
       });
       const data = await res.json();
-      if (!res.ok || !data?.success || !data?.wallet) {
+      const updatedBal = data?.newBalance ?? data?.wallet?.balance;
+      if (!res.ok || !data?.success || updatedBal === undefined) {
         if (data?.message === 'Fallback OK') {
           setWorkerUpgradeNotice(true);
           setAdjustTarget(null);
@@ -255,13 +263,51 @@ export default function AdminMondialTab({ adminPassword, onConfigUpdated }: Admi
       setAdjustTarget(null);
       showToast(
         'success',
-        `Saldo di ${targetName} aggiornato a ${Number(data.wallet.balance).toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ.`
+        `Saldo di ${targetName} aggiornato a ${Number(updatedBal).toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ.`
       );
       await loadDashboard();
     } catch (err: any) {
       setAdjustError(err?.message || 'Errore durante la rettifica del saldo.');
     } finally {
       setIsAdjusting(false);
+    }
+  };
+
+  const handleConfirmResetPin = async () => {
+    if (!resetPinTarget) return;
+    setIsResettingPin(true);
+    try {
+      const res = await safeFetch('/api/admin/mondial/reset-pin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-password': adminPassword
+        },
+        body: JSON.stringify({
+          citizenId: resetPinTarget.citizen_id
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        if (data?.message === 'Fallback OK' || res.status === 404) {
+          setWorkerUpgradeNotice(true);
+          setResetPinTarget(null);
+          return;
+        }
+        throw new Error(data?.message || 'Azzeramento PIN non riuscito.');
+      }
+      const targetName = resetPinTarget.citizen_name;
+      setResetPinTarget(null);
+      showToast(
+        'success',
+        `PIN di ${targetName} azzerato. Il cittadino potrà ora impostare un nuovo PIN senza inserire quello vecchio.`
+      );
+      await loadDashboard();
+    } catch (err: any) {
+      setResetPinTarget(null);
+      showToast('error', err?.message || 'Errore durante l\'azzeramento del PIN.');
+    } finally {
+      setIsResettingPin(false);
     }
   };
 
@@ -648,14 +694,27 @@ export default function AdminMondialTab({ adminPassword, onConfigUpdated }: Admi
                       )}
                     </td>
                     <td className="py-3.5 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => openAdjustModal(w)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-[#0a1c3e] hover:text-white text-slate-800 font-bold text-[11px] transition-colors cursor-pointer"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>Rettifica Saldo</span>
-                      </button>
+                      <div className="inline-flex items-center justify-end gap-2">
+                        {w.has_pin && (
+                          <button
+                            type="button"
+                            onClick={() => setResetPinTarget(w)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-200 text-amber-900 border border-amber-200 font-bold text-[11px] transition-colors cursor-pointer"
+                            title="Azzera il PIN del portafoglio"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span>Azzera PIN</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openAdjustModal(w)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-[#0a1c3e] hover:text-white text-slate-800 font-bold text-[11px] transition-colors cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Rettifica Saldo</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -876,6 +935,59 @@ export default function AdminMondialTab({ adminPassword, onConfigUpdated }: Admi
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* MODAL: RESET CITIZEN WALLET PIN */}
+      {resetPinTarget && (
+        <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-2xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="text-[10px] font-mono uppercase text-amber-700 font-bold">
+                    Ripristino Sicurezza Portafoglio
+                  </span>
+                  <h3 className="text-base font-bold text-[#0a1c3e]">
+                    Azzera PIN di {resetPinTarget.citizen_name}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetPinTarget(null)}
+                disabled={isResettingPin}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Confermando l&apos;azzeramento per <strong className="font-mono text-[#0a1c3e]">{resetPinTarget.citizen_code}</strong>, il vecchio PIN (inclusi eventuali blocchi per tentativi errati) verrà rimosso. Il cittadino potrà subito impostare il nuovo PIN dal proprio portafoglio senza dover conoscere il vecchio PIN.
+            </p>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setResetPinTarget(null)}
+                disabled={isResettingPin}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Annulla
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmResetPin}
+                disabled={isResettingPin}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50"
+              >
+                {isResettingPin ? 'Azzeramento...' : 'Conferma Azzeramento PIN'}
+              </button>
+            </div>
           </div>
         </div>
       )}
