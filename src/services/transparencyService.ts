@@ -26,61 +26,12 @@ export interface FinancialDocument {
 
 const STORAGE_KEY = 'nws_transparency_documents_v1';
 
-// Seed initial authentic transparency documents (defaulting to hidden/draft until verified/approved)
-const INITIAL_DOCUMENTS: FinancialDocument[] = [
-  {
-    id: 'doc-nws-bs-2025-q4',
-    title: 'Estratto Conto Bancario Ufficiale - IV Trimestre 2025',
-    category: 'bank_statement',
-    period: 'IV Trimestre (Ott - Dic 2025)',
-    year: 2025,
-    fileName: 'EstrattoConto_NWS_2025_Q4.pdf',
-    fileSize: '418 KB',
-    totalAmount: 'Saldo attivo: € 28.450,00',
-    uploadDate: '2026-01-10T10:00:00.000Z',
-    notes: 'Estratto conto bancario ufficiale del Conto Corrente IBAN IT70F0326816900052535344000 con riepilogo delle entrate da donazioni e uscite per servizi telematici.',
-    published: false,
-  },
-  {
-    id: 'doc-nws-exp-2025-infra',
-    title: 'Rendiconto Spese Infrastruttura Digitale, Server & Crittografia',
-    category: 'expense_report',
-    period: 'Anno 2025',
-    year: 2025,
-    fileName: 'Rendiconto_Spese_Server_Infrastruttura_2025.pdf',
-    fileSize: '624 KB',
-    totalAmount: 'Totale Spese: € 8.920,00',
-    uploadDate: '2026-01-15T14:30:00.000Z',
-    notes: 'Dettaglio analitico delle spese sostenute per hosting Cloud Run, cluster PostgreSQL, certificati SSL, domini di stato e sicurezza dei dati anagrafici dei cittadini.',
-    published: false,
-  },
-  {
-    id: 'doc-nws-bal-2025',
-    title: 'Bilancio Consuntivo & Rendiconto Istituzionale d\'Esercizio 2025',
-    category: 'balance_sheet',
-    period: 'Esercizio 2025',
-    year: 2025,
-    fileName: 'Bilancio_Consuntivo_NWS_2025.pdf',
-    fileSize: '890 KB',
-    totalAmount: 'Avanzo di gestione: € 19.530,00',
-    uploadDate: '2026-02-01T09:00:00.000Z',
-    notes: 'Rendiconto economico e gestionale approvato dal Consiglio di Garanzia Istituzionale New World State Organization ai sensi della trasparenza per gli iscritti.',
-    published: false,
-  },
-  {
-    id: 'doc-nws-exp-peace-2025',
-    title: 'Giustificativi & Documenti di Spesa: Programma Peacekeeper & Aiuti Civici',
-    category: 'receipt_invoice',
-    period: 'Secondo Semestre 2025',
-    year: 2025,
-    fileName: 'Giustificativi_Missioni_Civiche_2025_H2.pdf',
-    fileSize: '1.4 MB',
-    totalAmount: 'Totale erogazioni: € 4.300,00',
-    uploadDate: '2026-02-18T16:00:00.000Z',
-    notes: 'Raccolta delle ricevute, rimborsi e fatture per missioni civiche internazionali e supporto a cittadini in aree di crisi umanitaria.',
-    published: false,
-  }
-];
+const INITIAL_DOCUMENTS: FinancialDocument[] = [];
+
+function getAdminPassword(): string {
+  if (typeof window === 'undefined') return '';
+  return localStorage.getItem('nws_admin_password') || sessionStorage.getItem('nws_admin_password') || '';
+}
 
 let inFlightTransparencyFetch: Promise<FinancialDocument[]> | null = null;
 
@@ -117,7 +68,7 @@ export function getFinancialDocuments(): FinancialDocument[] {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed)) {
         return parsed;
       }
     }
@@ -140,7 +91,10 @@ export async function saveFinancialDocuments(docs: FinancialDocument[]): Promise
     // Authoritatively synchronize with server database
     await safeFetch('/api/transparency/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-admin-password': getAdminPassword()
+      },
       body: JSON.stringify({ documents: docs })
     }).catch(err => console.warn('[TRANSPARENCY-SERVER-SYNC-ERR]', err));
   } catch (err) {
@@ -171,7 +125,10 @@ export async function updateFinancialDocument(id: string, updates: Partial<Finan
   if (updates.published !== undefined) {
     await safeFetch('/api/transparency/toggle', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-admin-password': getAdminPassword()
+      },
       body: JSON.stringify({ id, published: updates.published })
     }).catch(() => {});
   }
@@ -187,7 +144,10 @@ export async function deleteFinancialDocument(id: string): Promise<boolean> {
 
   // Directly call server delete endpoint
   await safeFetch(`/api/transparency/documents/${encodeURIComponent(id)}`, {
-    method: 'DELETE'
+    method: 'DELETE',
+    headers: {
+      'x-admin-password': getAdminPassword()
+    }
   }).catch(() => {});
 
   return true;

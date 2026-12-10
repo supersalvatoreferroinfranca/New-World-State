@@ -2,7 +2,7 @@
   "totalPageViews": 1526,
   "uniqueVisitors": 412,
   "totalSessions": 530,
-  "totalTimeSpentSeconds": 369852,
+  "totalTimeSpentSeconds": 370075,
   "bounceSessions": 182,
   "visitors": {},
   "pageViewsByTab": {
@@ -145,7 +145,7 @@
     "Ginevra": 35,
     "Parigi": 28,
     "Altre Località": 137,
-    "Catania": 806
+    "Catania": 808
   },
   "sources": {
     "direct": 724,
@@ -427,17 +427,17 @@
       "countryCode": "IT",
       "entryPage": "welcome",
       "entryPageLabel": "Portale Istituzionale",
-      "currentTab": "news",
-      "currentTabLabel": "Quotidiano Sovrano",
+      "currentTab": "mondial",
+      "currentTabLabel": "Mondial",
       "timeSpentSeconds": 4800,
       "durationFormatted": "1h 20m",
-      "isOnline": false,
+      "isOnline": true,
       "deviceType": "desktop",
       "browser": "Firefox",
       "os": "Windows",
       "ipMasked": "93.148.xxx.xxx",
       "referrer": "direct",
-      "lastActive": 1796297891788
+      "lastActive": 1796900053900
     },
     {
       "id": "vis_muwv9jx3_1dx3",

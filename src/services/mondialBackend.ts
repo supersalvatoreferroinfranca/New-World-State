@@ -268,7 +268,70 @@ export async function ensureMondialTables(dbPool: any): Promise<void> {
       END $$;
     `);
 
-    console.log('[MONDIAL] Circuit tables verified and initialized.');
+    // Backfill missing citizen_id on valid wallets matching an existing citizen code
+    await dbPool.query(`
+      UPDATE nws_mondial_wallets w
+      SET citizen_id = c.id,
+          citizen_code = UPPER(TRIM(COALESCE(c."citizenCode", w.citizen_code))),
+          updated_at = NOW()
+      FROM citizens c
+      WHERE w.citizen_id IS NULL
+        AND UPPER(TRIM(c."citizenCode")) = UPPER(TRIM(w.citizen_code))
+        AND NOT EXISTS (SELECT 1 FROM nws_mondial_wallets w2 WHERE w2.citizen_id = c.id AND w2.id <> w.id);
+    `);
+
+    // Clean known demo/orphan Mondial records before applying strict FK constraints
+    await dbPool.query(`
+      DELETE FROM nws_mondial_wallets
+      WHERE citizen_id IS NULL
+         OR NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_mondial_wallets.citizen_id)
+         OR UPPER(TRIM(citizen_code)) IN ('NWS-CIT-002', 'NWS-SOV-001')
+         OR UPPER(TRIM(citizen_code)) LIKE 'NWS-DEMO-%';
+
+      DELETE FROM nws_mondial_transactions
+      WHERE UPPER(TRIM(sender_code)) IN ('NWS-CIT-002', 'NWS-SOV-001')
+         OR UPPER(TRIM(receiver_code)) IN ('NWS-CIT-002', 'NWS-SOV-001')
+         OR UPPER(TRIM(sender_code)) LIKE 'NWS-DEMO-%'
+         OR UPPER(TRIM(receiver_code)) LIKE 'NWS-DEMO-%'
+         OR (sender_citizen_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_mondial_transactions.sender_citizen_id))
+         OR (receiver_citizen_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_mondial_transactions.receiver_citizen_id));
+
+      DELETE FROM nws_mondial_listings
+      WHERE NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_mondial_listings.seller_citizen_id)
+         OR UPPER(TRIM(seller_code)) IN ('NWS-CIT-002', 'NWS-SOV-001')
+         OR UPPER(TRIM(seller_code)) LIKE 'NWS-DEMO-%';
+
+      DELETE FROM nws_citizen_referrals
+      WHERE NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_citizen_referrals.referrer_citizen_id)
+         OR NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_citizen_referrals.referred_citizen_id);
+    `);
+
+    // Apply PostgreSQL Foreign Keys safely on Mondial tables
+    await dbPool.query(`
+      DO $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'citizens') THEN
+          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_mondial_wallet_citizen') THEN
+            ALTER TABLE nws_mondial_wallets
+            ADD CONSTRAINT fk_mondial_wallet_citizen FOREIGN KEY (citizen_id) REFERENCES citizens(id) ON DELETE CASCADE;
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_mondial_listing_seller') THEN
+            ALTER TABLE nws_mondial_listings
+            ADD CONSTRAINT fk_mondial_listing_seller FOREIGN KEY (seller_citizen_id) REFERENCES citizens(id) ON DELETE CASCADE;
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_referral_referrer') THEN
+            ALTER TABLE nws_citizen_referrals
+            ADD CONSTRAINT fk_referral_referrer FOREIGN KEY (referrer_citizen_id) REFERENCES citizens(id) ON DELETE CASCADE;
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_referral_referred') THEN
+            ALTER TABLE nws_citizen_referrals
+            ADD CONSTRAINT fk_referral_referred FOREIGN KEY (referred_citizen_id) REFERENCES citizens(id) ON DELETE CASCADE;
+          END IF;
+        END IF;
+      END $$;
+    `);
+
+    console.log('[MONDIAL] Circuit tables, orphan cleanup & foreign keys verified.');
   } catch (err: any) {
     console.warn('[MONDIAL] ensureMondialTables warning:', err.message);
   }
@@ -1327,11 +1390,18 @@ export async function getMondialAdminDashboard(dbPool: any): Promise<MondialAdmi
   requireDb(dbPool);
   const settings = await getMondialConfig(dbPool);
 
-  const [walletStatsRes, approvedRes, txStatsRes, listingsStatsRes, walletsRes, recentTxRes] = await Promise.all([
+  const [walletStatsRes, approvedWalletStatsRes, approvedRes, txStatsRes, listingsStatsRes, walletsRes, recentTxRes] = await Promise.all([
     dbPool.query(`
       SELECT COUNT(*)::int AS total_wallets,
-             COALESCE(SUM(balance), 0)::numeric AS total_supply
-      FROM nws_mondial_wallets
+             COALESCE(SUM(w.balance), 0)::numeric AS total_supply
+      FROM nws_mondial_wallets w
+      INNER JOIN citizens c ON c.id = w.citizen_id
+    `),
+    dbPool.query(`
+      SELECT COUNT(*)::int AS approved_wallets_count
+      FROM nws_mondial_wallets w
+      INNER JOIN citizens c ON c.id = w.citizen_id
+      WHERE c.status = 'approved'
     `),
     dbPool.query(`
       SELECT COUNT(*)::int AS approved_count
@@ -1342,42 +1412,49 @@ export async function getMondialAdminDashboard(dbPool: any): Promise<MondialAdmi
       SELECT COUNT(*)::int AS p2p_count,
              COALESCE(SUM(amount), 0)::numeric AS p2p_volume
       FROM nws_mondial_transactions
-      WHERE status = 'completed' AND sender_code <> 'NWS-SISTEMA'
+      WHERE status = 'completed'
+        AND sender_code <> 'NWS-SISTEMA'
+        AND UPPER(TRIM(sender_code)) NOT IN ('NWS-CIT-002', 'NWS-SOV-001')
+        AND UPPER(TRIM(receiver_code)) NOT IN ('NWS-CIT-002', 'NWS-SOV-001')
     `),
     dbPool.query(`
       SELECT
-        COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0)::int AS active_count,
-        COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0)::int AS completed_count
-      FROM nws_mondial_listings
+        COALESCE(SUM(CASE WHEN l.status = 'active' THEN 1 ELSE 0 END), 0)::int AS active_count,
+        COALESCE(SUM(CASE WHEN l.status = 'completed' THEN 1 ELSE 0 END), 0)::int AS completed_count
+      FROM nws_mondial_listings l
+      INNER JOIN citizens c ON c.id = l.seller_citizen_id
     `),
     dbPool.query(`
       SELECT
         w.id,
-        COALESCE(w.citizen_id, c.id) AS citizen_id,
-        w.citizen_code,
+        c.id AS citizen_id,
+        COALESCE(NULLIF(TRIM(c."citizenCode"), ''), w.citizen_code) AS citizen_code,
         COALESCE(NULLIF(TRIM(CONCAT(COALESCE(c."firstName", ''), ' ', COALESCE(c.surname, ''))), ''), c.username, 'Cittadino Sovrano') AS citizen_name,
         c.email,
-        COALESCE(c.status, 'approved') AS status,
+        COALESCE(c.status, 'pending') AS status,
         w.balance,
         w.pin_hash,
-        COALESCE(w.referral_count, 0)::int AS referral_count,
+        COALESCE((SELECT COUNT(*) FROM nws_citizen_referrals r WHERE r.referrer_citizen_id = c.id), 0)::int AS referral_count,
         COALESCE(w.referral_bonus_awarded, FALSE) AS referral_bonus_awarded,
         w.created_at,
         w.updated_at
       FROM nws_mondial_wallets w
-      LEFT JOIN citizens c ON (c.id = w.citizen_id OR UPPER(c."citizenCode") = UPPER(w.citizen_code))
+      INNER JOIN citizens c ON c.id = w.citizen_id
       ORDER BY w.balance DESC, w.updated_at DESC
       LIMIT 250
     `),
     dbPool.query(`
       SELECT *
       FROM nws_mondial_transactions
+      WHERE UPPER(TRIM(sender_code)) NOT IN ('NWS-CIT-002', 'NWS-SOV-001')
+        AND UPPER(TRIM(receiver_code)) NOT IN ('NWS-CIT-002', 'NWS-SOV-001')
       ORDER BY created_at DESC
       LIMIT 40
     `)
   ]);
 
   const totalWallets = Number(walletStatsRes.rows[0]?.total_wallets || 0);
+  const approvedWalletsCount = Number(approvedWalletStatsRes.rows[0]?.approved_wallets_count || 0);
   const approvedCount = Number(approvedRes.rows[0]?.approved_count || 0);
 
   return {
@@ -1386,7 +1463,7 @@ export async function getMondialAdminDashboard(dbPool: any): Promise<MondialAdmi
       total_wallets: totalWallets,
       total_supply: parseFloat(walletStatsRes.rows[0]?.total_supply || '0'),
       approved_citizens_count: approvedCount,
-      uninitialized_citizens_count: Math.max(0, approvedCount - totalWallets),
+      uninitialized_citizens_count: Math.max(0, approvedCount - approvedWalletsCount),
       p2p_transactions_count: Number(txStatsRes.rows[0]?.p2p_count || 0),
       p2p_volume: parseFloat(txStatsRes.rows[0]?.p2p_volume || '0'),
       active_listings_count: Number(listingsStatsRes.rows[0]?.active_count || 0),
@@ -1593,4 +1670,492 @@ export async function resetCitizenWalletPin(
     message: 'PIN del portafoglio azzerato. Il cittadino potrà creare subito il nuovo PIN al prossimo accesso.'
   };
 }
+
+export interface DatabaseIntegrityReport {
+  checkedAt: string;
+  healthy: boolean;
+  citizens: {
+    total: number;
+    approved: number;
+    pending: number;
+    rejected: number;
+    withWallet: number;
+    withoutWallet: number;
+  };
+  mondial: {
+    linkedWallets: number;
+    orphanOrDemoWallets: number;
+    totalSupplyReal: number;
+    transactionsTotal: number;
+    orphanOrDemoTransactions: number;
+    listingsTotal: number;
+    orphanOrDemoListings: number;
+    referralsTotal: number;
+    orphanReferrals: number;
+  };
+  democracy: {
+    proposalsTotal: number;
+    orphanProposals: number;
+    votesTotal: number;
+    orphanVotes: number;
+    alboTotal: number;
+    orphanAlbo: number;
+    roleAppsTotal: number;
+    orphanRoleApps: number;
+  };
+  analytics: {
+    realVisits: number;
+    seededVisits: number;
+    eventsTotal: number;
+  };
+  content: {
+    newsTotal: number;
+    testNewsCount: number;
+    transparencyTotal: number;
+    seededTransparencyCount: number;
+    projectsTotal: number;
+    outOfSyncProjects: number;
+  };
+  foreignKeys: {
+    name: string;
+    table: string;
+    active: boolean;
+  }[];
+  totalAnomalies: number;
+}
+
+const DEMO_TRANSPARENCY_IDS = [
+  'doc-nws-bs-2025-q4',
+  'doc-nws-exp-2025-infra',
+  'doc-nws-bal-2025',
+  'doc-nws-exp-peace-2025'
+];
+
+export async function getDatabaseIntegrityReport(dbPool: any): Promise<DatabaseIntegrityReport> {
+  requireDb(dbPool);
+
+  const safeCount = async (sql: string, params: any[] = []): Promise<number> => {
+    try {
+      const r = await dbPool.query(sql, params);
+      return parseInt(r.rows?.[0]?.cnt ?? r.rows?.[0]?.count ?? '0', 10) || 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  const safeNumeric = async (sql: string, params: any[] = []): Promise<number> => {
+    try {
+      const r = await dbPool.query(sql, params);
+      return parseFloat(r.rows?.[0]?.val ?? '0') || 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  const [
+    citTotal,
+    citApproved,
+    citPending,
+    citRejected,
+    citWithWallet,
+    linkedWallets,
+    orphanWallets,
+    totalSupplyReal,
+    txTotal,
+    orphanTx,
+    listingsTotal,
+    orphanListings,
+    refTotal,
+    orphanRef,
+    propTotal,
+    orphanProp,
+    votesTotal,
+    orphanVotes,
+    alboTotal,
+    orphanAlbo,
+    roleAppsTotal,
+    orphanRoleApps,
+    realVisits,
+    seededVisits,
+    eventsTotal,
+    newsTotal,
+    testNewsCount,
+    transparencyTotal,
+    seededTransparencyCount
+  ] = await Promise.all([
+    safeCount(`SELECT COUNT(*) AS cnt FROM citizens`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM citizens WHERE status = 'approved'`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM citizens WHERE status = 'pending'`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM citizens WHERE status = 'rejected'`),
+    safeCount(`SELECT COUNT(DISTINCT c.id) AS cnt FROM citizens c INNER JOIN nws_mondial_wallets w ON w.citizen_id = c.id`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_mondial_wallets w INNER JOIN citizens c ON c.id = w.citizen_id`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_mondial_wallets w WHERE w.citizen_id IS NULL OR NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = w.citizen_id) OR UPPER(TRIM(w.citizen_code)) IN ('NWS-CIT-002', 'NWS-SOV-001') OR UPPER(TRIM(w.citizen_code)) LIKE 'NWS-DEMO-%'`),
+    safeNumeric(`SELECT COALESCE(SUM(w.balance), 0)::numeric AS val FROM nws_mondial_wallets w INNER JOIN citizens c ON c.id = w.citizen_id`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_mondial_transactions`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_mondial_transactions t WHERE UPPER(TRIM(t.sender_code)) IN ('NWS-CIT-002', 'NWS-SOV-001') OR UPPER(TRIM(t.receiver_code)) IN ('NWS-CIT-002', 'NWS-SOV-001') OR UPPER(TRIM(t.sender_code)) LIKE 'NWS-DEMO-%' OR UPPER(TRIM(t.receiver_code)) LIKE 'NWS-DEMO-%' OR (t.sender_citizen_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = t.sender_citizen_id)) OR (t.receiver_citizen_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = t.receiver_citizen_id))`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_mondial_listings`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_mondial_listings l WHERE NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = l.seller_citizen_id) OR UPPER(TRIM(l.seller_code)) IN ('NWS-CIT-002', 'NWS-SOV-001')`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_citizen_referrals`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_citizen_referrals r WHERE NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = r.referrer_citizen_id) OR NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = r.referred_citizen_id)`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_proposals`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_proposals p WHERE p.proponent_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = p.proponent_id)`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_votes`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_votes v WHERE NOT EXISTS (SELECT 1 FROM nws_proposals p WHERE p.id = v.proposal_id) OR NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = v.citizen_id)`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_albo`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_albo a WHERE NOT EXISTS (SELECT 1 FROM nws_proposals p WHERE p.id = a.proposal_id)`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_role_applications`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_role_applications ra WHERE ra.citizen_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = ra.citizen_id)`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_visits WHERE COALESCE(session_id, '') NOT LIKE 's_seed_%' AND COALESCE(visitor_id, '') NOT LIKE 'v_seed_%' AND COALESCE(id, '') NOT LIKE 'vis_live_%'`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_visits WHERE session_id LIKE 's_seed_%' OR visitor_id LIKE 'v_seed_%' OR id LIKE 'vis_live_%'`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_analytics_events`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_news_articles`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_news_articles WHERE id LIKE 'art-test-%' OR id LIKE 'art-verify-%' OR id LIKE 'art-synth-%' OR id ~ '^art-1(0[1-9]|1[0-1])$' OR data->>'title' ILIKE 'Test Fallback%' OR data->>'title' ILIKE 'Test Fix%' OR data->>'title' ILIKE 'Articolo di Test Diagnostico%'`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_transparency_documents`),
+    safeCount(`SELECT COUNT(*) AS cnt FROM nws_transparency_documents WHERE id = ANY($1::text[])`, [DEMO_TRANSPARENCY_IDS])
+  ]);
+
+  let projectsTotal = 0;
+  let outOfSyncProjects = 0;
+  try {
+    const pRes = await dbPool.query(`SELECT id, raised_amount, donor_ledger, statement_reports FROM nws_community_projects`);
+    projectsTotal = pRes.rows.length;
+    for (const p of pRes.rows) {
+      const ledger = Array.isArray(p.donor_ledger) ? p.donor_ledger : [];
+      const reports = Array.isArray(p.statement_reports) ? p.statement_reports : [];
+      const hasMock = reports.some((r: any) => String(r?.id || '').startsWith('rep-water-') || String(r?.id || '').startsWith('rep-clinic-') || String(r?.id || '').startsWith('rep-school-'))
+        || ledger.some((d: any) => ['d-1', 'd-2', 'd-3', 'd-4', 'dc-1', 'dc-2', 'ds-1'].includes(String(d?.id || '')));
+      const expectedRaised = ledger
+        .filter((d: any) => Boolean(d?.verifiedOnStatement))
+        .reduce((sum: number, d: any) => sum + (Number(d?.amount) || 0), 0);
+      const currentRaised = Number(p.raised_amount || 0);
+      if (hasMock || Math.abs(expectedRaised - currentRaised) > 0.01) {
+        outOfSyncProjects += 1;
+      }
+    }
+  } catch {}
+
+  const expectedFks = [
+    { name: 'fk_mondial_wallet_citizen', table: 'nws_mondial_wallets' },
+    { name: 'fk_mondial_listing_seller', table: 'nws_mondial_listings' },
+    { name: 'fk_referral_referrer', table: 'nws_citizen_referrals' },
+    { name: 'fk_referral_referred', table: 'nws_citizen_referrals' },
+    { name: 'fk_votes_proposal', table: 'nws_votes' },
+    { name: 'fk_votes_citizen', table: 'nws_votes' },
+    { name: 'fk_albo_proposal', table: 'nws_albo' }
+  ];
+
+  let activeFkNames = new Set<string>();
+  try {
+    const fkRes = await dbPool.query(
+      `SELECT conname FROM pg_constraint WHERE conname = ANY($1::text[])`,
+      [expectedFks.map(f => f.name)]
+    );
+    activeFkNames = new Set(fkRes.rows.map((r: any) => String(r.conname)));
+  } catch {}
+
+  const foreignKeys = expectedFks.map(f => ({
+    ...f,
+    active: activeFkNames.has(f.name)
+  }));
+
+  const totalAnomalies =
+    orphanWallets +
+    orphanTx +
+    orphanListings +
+    orphanRef +
+    orphanProp +
+    orphanVotes +
+    orphanAlbo +
+    orphanRoleApps +
+    seededVisits +
+    testNewsCount +
+    seededTransparencyCount +
+    outOfSyncProjects;
+
+  return {
+    checkedAt: new Date().toISOString(),
+    healthy: totalAnomalies === 0 && foreignKeys.every(f => f.active),
+    citizens: {
+      total: citTotal,
+      approved: citApproved,
+      pending: citPending,
+      rejected: citRejected,
+      withWallet: citWithWallet,
+      withoutWallet: Math.max(0, citTotal - citWithWallet)
+    },
+    mondial: {
+      linkedWallets,
+      orphanOrDemoWallets: orphanWallets,
+      totalSupplyReal,
+      transactionsTotal: txTotal,
+      orphanOrDemoTransactions: orphanTx,
+      listingsTotal,
+      orphanOrDemoListings: orphanListings,
+      referralsTotal: refTotal,
+      orphanReferrals: orphanRef
+    },
+    democracy: {
+      proposalsTotal: propTotal,
+      orphanProposals: orphanProp,
+      votesTotal,
+      orphanVotes,
+      alboTotal,
+      orphanAlbo,
+      roleAppsTotal,
+      orphanRoleApps
+    },
+    analytics: {
+      realVisits,
+      seededVisits,
+      eventsTotal
+    },
+    content: {
+      newsTotal,
+      testNewsCount,
+      transparencyTotal,
+      seededTransparencyCount,
+      projectsTotal,
+      outOfSyncProjects
+    },
+    foreignKeys,
+    totalAnomalies
+  };
+}
+
+export async function purgeAllDemoAndOrphanData(dbPool: any): Promise<{
+  success: boolean;
+  deleted: Record<string, number>;
+  report: DatabaseIntegrityReport;
+}> {
+  requireDb(dbPool);
+  const client = await dbPool.connect();
+  const deleted: Record<string, number> = {
+    wallets: 0,
+    transactions: 0,
+    listings: 0,
+    referrals: 0,
+    proposals: 0,
+    votes: 0,
+    albo: 0,
+    roleApplications: 0,
+    seededVisits: 0,
+    seededEvents: 0,
+    testNews: 0,
+    seededTransparencyDocs: 0,
+    projectsFixed: 0
+  };
+
+  try {
+    await client.query('BEGIN');
+
+    const safeExecCount = async (sql: string, params: any[] = []): Promise<number> => {
+      try {
+        const res = await client.query(sql, params);
+        return res.rowCount || 0;
+      } catch {
+        return 0;
+      }
+    };
+
+    // 1. Backfill valid wallet citizen_id where code matches a real citizen
+    await safeExecCount(`
+      UPDATE nws_mondial_wallets w
+      SET citizen_id = c.id,
+          citizen_code = UPPER(TRIM(COALESCE(c."citizenCode", w.citizen_code))),
+          updated_at = NOW()
+      FROM citizens c
+      WHERE w.citizen_id IS NULL
+        AND UPPER(TRIM(c."citizenCode")) = UPPER(TRIM(w.citizen_code))
+        AND NOT EXISTS (SELECT 1 FROM nws_mondial_wallets w2 WHERE w2.citizen_id = c.id AND w2.id <> w.id)
+    `);
+
+    // 2. Purge Mondial orphan/demo rows
+    deleted.wallets = await safeExecCount(`
+      DELETE FROM nws_mondial_wallets
+      WHERE citizen_id IS NULL
+         OR NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_mondial_wallets.citizen_id)
+         OR UPPER(TRIM(citizen_code)) IN ('NWS-CIT-002', 'NWS-SOV-001')
+         OR UPPER(TRIM(citizen_code)) LIKE 'NWS-DEMO-%'
+    `);
+    deleted.transactions = await safeExecCount(`
+      DELETE FROM nws_mondial_transactions
+      WHERE UPPER(TRIM(sender_code)) IN ('NWS-CIT-002', 'NWS-SOV-001')
+         OR UPPER(TRIM(receiver_code)) IN ('NWS-CIT-002', 'NWS-SOV-001')
+         OR UPPER(TRIM(sender_code)) LIKE 'NWS-DEMO-%'
+         OR UPPER(TRIM(receiver_code)) LIKE 'NWS-DEMO-%'
+         OR (sender_citizen_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_mondial_transactions.sender_citizen_id))
+         OR (receiver_citizen_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_mondial_transactions.receiver_citizen_id))
+    `);
+    deleted.listings = await safeExecCount(`
+      DELETE FROM nws_mondial_listings
+      WHERE NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_mondial_listings.seller_citizen_id)
+         OR UPPER(TRIM(seller_code)) IN ('NWS-CIT-002', 'NWS-SOV-001')
+         OR UPPER(TRIM(seller_code)) LIKE 'NWS-DEMO-%'
+    `);
+    deleted.referrals = await safeExecCount(`
+      DELETE FROM nws_citizen_referrals
+      WHERE NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_citizen_referrals.referrer_citizen_id)
+         OR NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_citizen_referrals.referred_citizen_id)
+    `);
+
+    // Recompute exact referral counts
+    await safeExecCount(`
+      UPDATE nws_mondial_wallets w
+      SET referral_count = COALESCE((SELECT COUNT(*) FROM nws_citizen_referrals r WHERE r.referrer_citizen_id = w.citizen_id), 0),
+          updated_at = NOW()
+    `);
+
+    // 3. Purge Democracy orphans
+    deleted.votes = await safeExecCount(`
+      DELETE FROM nws_votes
+      WHERE NOT EXISTS (SELECT 1 FROM nws_proposals p WHERE p.id = nws_votes.proposal_id)
+         OR NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_votes.citizen_id)
+    `);
+    deleted.albo = await safeExecCount(`
+      DELETE FROM nws_albo
+      WHERE NOT EXISTS (SELECT 1 FROM nws_proposals p WHERE p.id = nws_albo.proposal_id)
+    `);
+    deleted.proposals = await safeExecCount(`
+      DELETE FROM nws_proposals
+      WHERE proponent_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_proposals.proponent_id)
+    `);
+    deleted.roleApplications = await safeExecCount(`
+      DELETE FROM nws_role_applications
+      WHERE citizen_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_role_applications.citizen_id)
+    `);
+
+    // 4. Purge Analytics seed traffic
+    deleted.seededVisits = await safeExecCount(`
+      DELETE FROM nws_visits
+      WHERE session_id LIKE 's_seed_%'
+         OR visitor_id LIKE 'v_seed_%'
+         OR id LIKE 'vis_live_%'
+    `);
+    deleted.seededEvents = await safeExecCount(`
+      DELETE FROM nws_analytics_events
+      WHERE session_id LIKE 's_seed_%'
+         OR visitor_id LIKE 'v_seed_%'
+    `);
+
+    // 5. Purge Test/Demo News & Seeded Transparency Docs
+    try {
+      const demoNewsRows = await client.query(`
+        DELETE FROM nws_news_articles
+        WHERE id LIKE 'art-test-%'
+           OR id LIKE 'art-verify-%'
+           OR id LIKE 'art-synth-%'
+           OR id ~ '^art-1(0[1-9]|1[0-1])$'
+           OR data->>'title' ILIKE 'Test Fallback%'
+           OR data->>'title' ILIKE 'Test Fix%'
+           OR data->>'title' ILIKE 'Articolo di Test Diagnostico%'
+        RETURNING id
+      `);
+      deleted.testNews = demoNewsRows.rowCount || 0;
+      for (const r of demoNewsRows.rows || []) {
+        if (r?.id) {
+          await client.query(`INSERT INTO nws_news_deleted (id) VALUES ($1) ON CONFLICT (id) DO NOTHING`, [String(r.id)]).catch(() => {});
+        }
+      }
+    } catch {
+      deleted.testNews = 0;
+    }
+    deleted.seededTransparencyDocs = await safeExecCount(`
+      DELETE FROM nws_transparency_documents
+      WHERE id = ANY($1::text[])
+    `, [DEMO_TRANSPARENCY_IDS]);
+
+    // 6. Sanitize Projects mock entries & recalculate raised_amount from real verified donor_ledger
+    try {
+      const pRes = await client.query(`SELECT id, raised_amount, target_amount, status, donor_ledger, statement_reports FROM nws_community_projects`);
+      for (const p of pRes.rows) {
+        const rawReports = Array.isArray(p.statement_reports) ? p.statement_reports : [];
+        const rawLedger = Array.isArray(p.donor_ledger) ? p.donor_ledger : [];
+        const cleanReports = rawReports.filter((r: any) => !String(r?.id || '').startsWith('rep-water-') && !String(r?.id || '').startsWith('rep-clinic-') && !String(r?.id || '').startsWith('rep-school-'));
+        const cleanLedger = rawLedger.filter((d: any) => !['d-1', 'd-2', 'd-3', 'd-4', 'dc-1', 'dc-2', 'ds-1'].includes(String(d?.id || '')));
+        const realRaised = cleanLedger
+          .filter((d: any) => Boolean(d?.verifiedOnStatement))
+          .reduce((sum: number, d: any) => sum + (Number(d?.amount) || 0), 0);
+        const currentRaised = Number(p.raised_amount || 0);
+
+        if (
+          cleanReports.length !== rawReports.length ||
+          cleanLedger.length !== rawLedger.length ||
+          Math.abs(realRaised - currentRaised) > 0.01
+        ) {
+          const nextStatus =
+            p.status === 'funded' && realRaised < Number(p.target_amount || 0)
+              ? 'active'
+              : p.status;
+          await client.query(
+            `UPDATE nws_community_projects
+             SET statement_reports = $1::jsonb,
+                 donor_ledger = $2::jsonb,
+                 raised_amount = $3,
+                 status = $4,
+                 updated_at = NOW()
+             WHERE id = $5`,
+            [JSON.stringify(cleanReports), JSON.stringify(cleanLedger), realRaised, nextStatus, p.id]
+          );
+          deleted.projectsFixed += 1;
+        }
+      }
+    } catch {}
+
+    // 7. Ensure strict Foreign Keys across Mondial & Democracy
+    await client.query(`
+      DO $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'citizens') THEN
+          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_mondial_wallet_citizen') THEN
+            ALTER TABLE nws_mondial_wallets
+            ADD CONSTRAINT fk_mondial_wallet_citizen FOREIGN KEY (citizen_id) REFERENCES citizens(id) ON DELETE CASCADE;
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_mondial_listing_seller') THEN
+            ALTER TABLE nws_mondial_listings
+            ADD CONSTRAINT fk_mondial_listing_seller FOREIGN KEY (seller_citizen_id) REFERENCES citizens(id) ON DELETE CASCADE;
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_referral_referrer') THEN
+            ALTER TABLE nws_citizen_referrals
+            ADD CONSTRAINT fk_referral_referrer FOREIGN KEY (referrer_citizen_id) REFERENCES citizens(id) ON DELETE CASCADE;
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_referral_referred') THEN
+            ALTER TABLE nws_citizen_referrals
+            ADD CONSTRAINT fk_referral_referred FOREIGN KEY (referred_citizen_id) REFERENCES citizens(id) ON DELETE CASCADE;
+          END IF;
+          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'nws_votes')
+             AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_votes_citizen') THEN
+            ALTER TABLE nws_votes
+            ADD CONSTRAINT fk_votes_citizen FOREIGN KEY (citizen_id) REFERENCES citizens(id) ON DELETE CASCADE;
+          END IF;
+        END IF;
+
+        IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'nws_proposals') THEN
+          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'nws_votes')
+             AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_votes_proposal') THEN
+            ALTER TABLE nws_votes
+            ADD CONSTRAINT fk_votes_proposal FOREIGN KEY (proposal_id) REFERENCES nws_proposals(id) ON DELETE CASCADE;
+          END IF;
+          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'nws_albo')
+             AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_albo_proposal') THEN
+            ALTER TABLE nws_albo
+            ADD CONSTRAINT fk_albo_proposal FOREIGN KEY (proposal_id) REFERENCES nws_proposals(id) ON DELETE CASCADE;
+          END IF;
+        END IF;
+      END $$;
+    `);
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  const report = await getDatabaseIntegrityReport(dbPool);
+  return { success: true, deleted, report };
+}
+
 

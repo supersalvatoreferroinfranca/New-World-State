@@ -7,6 +7,7 @@ import AdminTransparencyTab from './AdminTransparencyTab';
 import AdminProjectsTab from './AdminProjectsTab';
 import AdminSitemapTab from './AdminSitemapTab';
 import AdminMondialTab from './AdminMondialTab';
+import AdminSystemIntegrityTab from './AdminSystemIntegrityTab';
 import CrmEmailClient from '../crm/CrmEmailClient';
 import { 
   Users, 
@@ -25,6 +26,7 @@ import {
   ExternalLink,
   ChevronRight,
   Shield,
+  ShieldCheck,
   FileText,
   Briefcase,
   Trash,
@@ -69,6 +71,13 @@ interface Citizen {
   createdAt?: string;
   isAdmin?: boolean;
   operationalRole?: string | null;
+  hasMondialWallet?: boolean;
+  mondialBalance?: number | null;
+  mondialHasPin?: boolean;
+  mondialReferralCount?: number;
+  citizenship?: string;
+  phonePrefix?: string;
+  phoneNumber?: string;
 }
 
 const PREDEFINED_ROLES = [
@@ -93,7 +102,7 @@ export default function AdminDashboard() {
   const [passwordError, setPasswordError] = useState<string | null>(null);
 
   // Core navigation state
-  const [activeTab, setActiveTab] = useState<'citizens' | 'mondial' | 'analytics' | 'proposals' | 'roles' | 'candidacies' | 'broadcasts' | 'branding' | 'legal' | 'transparency' | 'projects' | 'sitemap' | 'crm'>('citizens');
+  const [activeTab, setActiveTab] = useState<'citizens' | 'mondial' | 'analytics' | 'proposals' | 'roles' | 'candidacies' | 'broadcasts' | 'branding' | 'legal' | 'transparency' | 'projects' | 'sitemap' | 'crm' | 'integrity'>('citizens');
   const [mondialInitialBalance, setMondialInitialBalance] = useState<number>(10000);
   const [mondialReferralTarget, setMondialReferralTarget] = useState<number>(50);
 
@@ -1274,11 +1283,18 @@ export default function AdminDashboard() {
         >
           <Mail className="w-4 h-4 text-brand-gold" /> CRM & Client Email
         </button>
+        <button
+          onClick={() => { setActiveTab('integrity'); }}
+          id="admin-tab-integrity"
+          className={`flex-1 min-w-[160px] py-4 px-4 text-center font-serif font-bold text-xs md:text-sm border-b-2 flex items-center justify-center gap-2 transition ${activeTab === 'integrity' ? 'border-[#0a1c3e] text-[#0a1c3e] bg-white font-black' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+        >
+          <ShieldCheck className="w-4 h-4 text-emerald-600" /> Integrità Database
+        </button>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12">
         {/* LATERALE CONTENUTO TAB (SINISTRA) */}
-        <div className={`${(activeTab === 'mondial' || activeTab === 'legal' || activeTab === 'analytics' || activeTab === 'transparency' || activeTab === 'projects' || activeTab === 'sitemap' || activeTab === 'crm') ? 'lg:col-span-12 xl:col-span-12' : 'lg:col-span-12 xl:col-span-8'} p-6 md:p-8 space-y-6 border-r border-slate-100`}>
+        <div className={`${(activeTab === 'mondial' || activeTab === 'legal' || activeTab === 'analytics' || activeTab === 'transparency' || activeTab === 'projects' || activeTab === 'sitemap' || activeTab === 'crm' || activeTab === 'integrity') ? 'lg:col-span-12 xl:col-span-12' : 'lg:col-span-12 xl:col-span-8'} p-6 md:p-8 space-y-6 border-r border-slate-100`}>
           
           {/* TAB 1: GESTIONE CITTADINI */}
           {activeTab === 'citizens' && (
@@ -1361,11 +1377,17 @@ export default function AdminDashboard() {
                             </td>
                             <td className="py-3.5 px-4 text-center font-mono">
                               <div className="inline-flex flex-col items-center">
-                                <span className="font-bold text-slate-900 bg-amber-50 border border-amber-200/80 px-2.5 py-1 rounded-lg text-xs">
-                                  {(cit.mondialBalance !== undefined && cit.mondialBalance !== null ? Number(cit.mondialBalance) : mondialInitialBalance).toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ
-                                </span>
-                                {cit.mondialReferralCount > 0 && (
-                                  <span className="text-[9.5px] text-emerald-700 font-semibold mt-0.5">
+                                {cit.hasMondialWallet && cit.mondialBalance !== undefined && cit.mondialBalance !== null ? (
+                                  <span className="font-bold text-slate-900 tabular-nums text-xs">
+                                    {Number(cit.mondialBalance).toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ
+                                  </span>
+                                ) : (
+                                  <span className="text-[11px] font-medium text-slate-400">
+                                    Non attivato
+                                  </span>
+                                )}
+                                {(cit.mondialReferralCount || 0) > 0 && (
+                                  <span className="text-[9.5px] text-emerald-700 font-semibold mt-0.5 tabular-nums">
                                     {cit.mondialReferralCount} inviti validi
                                   </span>
                                 )}
@@ -2099,10 +2121,14 @@ export default function AdminDashboard() {
             </div>
           )}
 
+          {activeTab === 'integrity' && (
+            <AdminSystemIntegrityTab adminPassword={getAdminPassword()} />
+          )}
+
         </div>
 
         {/* LATERALE DETTAGLIO / WORKSPACE (DESTRA) */}
-        {activeTab !== 'mondial' && activeTab !== 'legal' && activeTab !== 'analytics' && activeTab !== 'transparency' && activeTab !== 'projects' && activeTab !== 'sitemap' && activeTab !== 'crm' && (
+        {activeTab !== 'mondial' && activeTab !== 'legal' && activeTab !== 'analytics' && activeTab !== 'transparency' && activeTab !== 'projects' && activeTab !== 'sitemap' && activeTab !== 'crm' && activeTab !== 'integrity' && (
           <div className="lg:col-span-12 xl:col-span-4 p-6 bg-slate-50/70 border-t xl:border-t-0 border-slate-100 flex flex-col justify-between min-h-[500px]">
           
           {/* RENDER DETTAGLIO CITTADINO */}
@@ -2132,8 +2158,15 @@ export default function AdminDashboard() {
                       </div>
                       <div>
                         <div className="text-[10px] text-amber-200/90 uppercase tracking-wider font-semibold">Circuito Solidale Mondial</div>
-                        <div className="text-xl font-mono font-black text-amber-300">
-                          {(selectedCitizen.mondialBalance !== undefined && selectedCitizen.mondialBalance !== null ? Number(selectedCitizen.mondialBalance) : mondialInitialBalance).toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ
+                        <div className="text-xl font-mono font-black text-amber-300 tabular-nums">
+                          {selectedCitizen.hasMondialWallet && selectedCitizen.mondialBalance !== undefined && selectedCitizen.mondialBalance !== null
+                            ? `${Number(selectedCitizen.mondialBalance).toLocaleString('it-IT', { minimumFractionDigits: 2 })} Ɱ`
+                            : 'Non attivato'}
+                        </div>
+                        <div className="text-[10px] text-slate-300 mt-0.5">
+                          {selectedCitizen.hasMondialWallet
+                            ? (selectedCitizen.mondialHasPin ? 'Portafoglio attivo con PIN' : 'Portafoglio attivo (PIN da impostare)')
+                            : 'Si attiverà al primo accesso al Portafoglio Mondial'}
                         </div>
                       </div>
                     </div>

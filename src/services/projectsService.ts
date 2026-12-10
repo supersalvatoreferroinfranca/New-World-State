@@ -85,139 +85,32 @@ export interface CommunityProject {
 
 const STORAGE_KEY = 'nws_community_projects_v2';
 
-export const INITIAL_PROJECTS: CommunityProject[] = [
-  {
-    id: 'proj-water-turkana-01',
-    title: 'Pozzi d\'Acqua Potabile Solari in Africa Sub-Sahariana',
-    subtitle: 'Costruzione di pozzi artesiani alimentati a energia solare per le comunità rurali',
-    category: 'water_wells',
-    location: 'Regione del Turkana, Kenya (Africa Orientale)',
-    description: 'Realizzazione di un pozzo artesiano a profondità geologica con pompa sommersa a energia solare, cisterna di stoccaggio da 10.000 litri e 4 fontanelle pubbliche protette. Garantisce acqua pura e sicura per oltre 2.500 abitanti, eliminando malattie trasmesse dall\'acqua stagnante e consentendo ai bambini di frequentare la scuola invece di percorrere chilometri per il rifornimento idrico.',
-    detailedPlan: 'Il progetto si articola in 4 fasi: 1) Rilievo idrogeologico e carotaggio del terreno; 2) Perforazione a 110 metri e tubaggio in acciaio inox alimentare; 3) Installazione dell\'impianto fotovoltaico da 3.2 kW con inverter solare e pompa Grundfos; 4) Costruzione della torre piezometrica e delle fontanelle con abbeveratoio per animali.',
-    impactSummary: '2.500 persone servite ogni giorno con acqua potabile certificata a costo zero e zero emissioni di CO2.',
-    targetAmount: 14500,
-    raisedAmount: 0,
-    beneficiariesCount: 2500,
-    status: 'active',
-    coverImage: 'https://images.unsplash.com/photo-1541544741938-0af808871cc0?auto=format&fit=crop&w=1200&q=80',
-    galleryImages: [
-      'https://images.unsplash.com/photo-1509099836639-18ba1795216d?auto=format&fit=crop&w=800&q=80',
-      'https://images.unsplash.com/photo-1488521787991-ed7bbaae773c?auto=format&fit=crop&w=800&q=80'
-    ],
-    bankDetails: {
-      accountHolder: 'New World State Organization',
-      iban: 'IT70F0326816900052535344000',
-      bic: 'BCITITMM',
-      bankName: 'Banca Etica / Credito Cooperativo',
-      transferReason: 'DONAZIONE-NWS-POZZO-AFRICA-01'
-    },
-    startDate: '2025-11-01',
-    expectedCompletionDate: '2026-06-30',
-    published: true,
-    statementReports: [],
-    donorLedger: [],
-    createdAt: '2025-11-01T10:00:00.000Z',
-    updatedAt: '2026-02-15T16:00:00.000Z'
-  },
-  {
-    id: 'proj-clinic-solar-02',
-    title: 'Presidio Sanitario Rurale & Catena del Freddo Solare',
-    subtitle: 'Energia fotovoltaica per la conservazione dei vaccini e pronto soccorso d\'emergenza',
-    category: 'health_clinics',
-    location: 'Distretto di Morogoro, Tanzania',
-    description: 'Dotazione di un generatore fotovoltaico ad isola (off-grid) con accumulatore al litio LiFePO4 e frigoriferi medicali certificati per garantire la catena del freddo 24/7 di vaccini essenziali, insulina e sieri antiofidici in un dispensario rurale isolato che accoglie madri e neonati.',
-    detailedPlan: 'Fornitura e installazione di 8 pannelli solari monocristallini da 450W, inverter 5kVA, 2 batterie al litio da 5.12kWh e due frigoriferi medicali Dometic conformi agli standard OMS.',
-    impactSummary: 'Copertura vaccinale garantita per oltre 3.800 neonati e illuminazione notturna sicura per i parti in clinica.',
-    targetAmount: 9800,
-    raisedAmount: 0,
-    beneficiariesCount: 3800,
-    status: 'active',
-    coverImage: 'https://images.unsplash.com/photo-1584515979956-d9f6e5d09982?auto=format&fit=crop&w=1200&q=80',
-    galleryImages: [
-      'https://images.unsplash.com/photo-1576091160399-112ba8d25d1d?auto=format&fit=crop&w=800&q=80'
-    ],
-    bankDetails: {
-      accountHolder: 'New World State Organization',
-      iban: 'IT70F0326816900052535344000',
-      bic: 'BCITITMM',
-      bankName: 'Banca Etica / Credito Cooperativo',
-      transferReason: 'DONAZIONE-NWS-CLINICA-SOLARE'
-    },
-    startDate: '2026-01-10',
-    expectedCompletionDate: '2026-08-31',
-    published: true,
-    statementReports: [],
-    donorLedger: [],
-    createdAt: '2026-01-10T09:00:00.000Z',
-    updatedAt: '2026-02-18T11:00:00.000Z'
-  },
-  {
-    id: 'proj-school-tech-03',
-    title: 'Scuola Aperta & Connettività Satellitare Didattica',
-    subtitle: 'Fornitura di tablet solari, kit didattici e antenna internet per studenti vulnerabili',
-    category: 'education',
-    location: 'Comunità di Kasese, Uganda',
-    description: 'Allestimento di un\'aula didattica aperta con tablet a ricarica solare, libri di testo digitalizzati in lingua locale e connettività internet satellitare gratuita per l\'istruzione di base di 180 bambini.',
-    detailedPlan: 'Tutte le voci di spesa e le donazioni vengono rendicontate manualmente e verificate con la pubblicazione degli estratti conto bancari.',
-    impactSummary: '180 studenti con accesso garantito all\'enciclopedia globale e alfabetizzazione digitale.',
-    targetAmount: 6500,
-    raisedAmount: 0,
-    beneficiariesCount: 180,
-    status: 'active',
-    coverImage: 'https://images.unsplash.com/photo-1509062522246-3755977927d7?auto=format&fit=crop&w=1200&q=80',
-    bankDetails: {
-      accountHolder: 'New World State Organization',
-      iban: 'IT70F0326816900052535344000',
-      bic: 'BCITITMM',
-      bankName: 'Banca Etica / Credito Cooperativo',
-      transferReason: 'DONAZIONE-NWS-SCUOLA-APERTA'
-    },
-    startDate: '2025-06-01',
-    expectedCompletionDate: '2025-12-15',
-    published: true,
-    statementReports: [],
-    donorLedger: [],
-    createdAt: '2025-06-01T08:00:00.000Z',
-    updatedAt: '2025-12-22T14:00:00.000Z'
-  }
-];
+export const INITIAL_PROJECTS: CommunityProject[] = [];
+
+function getAdminPassword(): string {
+  if (typeof window === 'undefined') return '';
+  return localStorage.getItem('nws_admin_password') || sessionStorage.getItem('nws_admin_password') || '';
+}
 
 // Helper to remove any old mock statements/donors from a project list
 function sanitizeProjectStatements(projects: CommunityProject[]): CommunityProject[] {
   return projects.map(p => {
-    // Check if contains default mock entries
-    const hasMockStatements = (p.statementReports || []).some(r => 
-      r.id.startsWith('rep-water-') || r.id.startsWith('rep-clinic-') || r.id.startsWith('rep-school-')
+    const sanitizedStatements = (p.statementReports || []).filter(r =>
+      !r.id.startsWith('rep-water-') && !r.id.startsWith('rep-clinic-') && !r.id.startsWith('rep-school-')
     );
-    const hasMockDonors = (p.donorLedger || []).some(d => 
-      d.id === 'd-1' || d.id === 'd-2' || d.id === 'd-3' || d.id === 'd-4' || 
-      d.id === 'dc-1' || d.id === 'dc-2' || d.id === 'ds-1'
+    const sanitizedDonors = (p.donorLedger || []).filter(d =>
+      d.id !== 'd-1' && d.id !== 'd-2' && d.id !== 'd-3' && d.id !== 'd-4' &&
+      d.id !== 'dc-1' && d.id !== 'dc-2' && d.id !== 'ds-1'
     );
-
-    let statements = p.statementReports || [];
-    let donors = p.donorLedger || [];
-    let raised = p.raisedAmount || 0;
-
-    if (hasMockStatements) {
-      statements = statements.filter(r => 
-        !r.id.startsWith('rep-water-') && !r.id.startsWith('rep-clinic-') && !r.id.startsWith('rep-school-')
-      );
-    }
-
-    if (hasMockDonors) {
-      donors = donors.filter(d => 
-        d.id !== 'd-1' && d.id !== 'd-2' && d.id !== 'd-3' && d.id !== 'd-4' && 
-        d.id !== 'dc-1' && d.id !== 'dc-2' && d.id !== 'ds-1'
-      );
-      // Recalculate raisedAmount based on remaining verified donors
-      raised = donors.filter(d => d.verifiedOnStatement).reduce((sum, d) => sum + Number(d.amount), 0);
-    }
+    const realRaised = sanitizedDonors
+      .filter(d => Boolean(d.verifiedOnStatement))
+      .reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
 
     return {
       ...p,
-      statementReports: statements,
-      donorLedger: donors,
-      raisedAmount: raised
+      statementReports: sanitizedStatements,
+      donorLedger: sanitizedDonors,
+      raisedAmount: realRaised
     };
   });
 }
@@ -232,7 +125,7 @@ export async function fetchProjectsFromServer(): Promise<CommunityProject[]> {
       const res = await safeFetch('/api/projects');
       if (res.ok) {
         const data = await res.json();
-        if (data && data.success && Array.isArray(data.projects) && data.projects.length > 0) {
+        if (data && data.success && Array.isArray(data.projects)) {
           const sanitized = sanitizeProjectStatements(data.projects);
           if (typeof window !== 'undefined') {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
@@ -258,7 +151,7 @@ export function getProjects(): CommunityProject[] {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed)) {
         const sanitized = sanitizeProjectStatements(parsed);
         return sanitized;
       }
@@ -267,7 +160,7 @@ export function getProjects(): CommunityProject[] {
     const oldRaw = localStorage.getItem('nws_community_projects_v1');
     if (oldRaw) {
       const oldParsed = JSON.parse(oldRaw);
-      if (Array.isArray(oldParsed) && oldParsed.length > 0) {
+      if (Array.isArray(oldParsed)) {
         const sanitized = sanitizeProjectStatements(oldParsed);
         localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
         localStorage.removeItem('nws_community_projects_v1');
@@ -297,7 +190,10 @@ export async function saveProjects(projects: CommunityProject[]): Promise<void> 
     // Authoritative sync with server API
     await safeFetch('/api/projects/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-admin-password': getAdminPassword()
+      },
       body: JSON.stringify({ projects })
     }).catch(err => console.warn('[PROJECTS-SERVER-SYNC-ERR]', err));
   } catch (err) {
@@ -345,7 +241,10 @@ export async function deleteProject(id: string): Promise<boolean> {
   await saveProjects(filtered);
 
   await safeFetch(`/api/projects/${encodeURIComponent(id)}`, {
-    method: 'DELETE'
+    method: 'DELETE',
+    headers: {
+      'x-admin-password': getAdminPassword()
+    }
   }).catch(() => {});
 
   return true;
