@@ -2026,18 +2026,9 @@ export async function purgeAllDemoAndOrphanData(dbPool: any): Promise<{
         AND NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_role_applications.citizen_id)
     `);
 
-    // 4. Purge Analytics seed traffic
-    deleted.seededVisits = await safeExecCount(`
-      DELETE FROM nws_visits
-      WHERE session_id LIKE 's_seed_%'
-         OR visitor_id LIKE 'v_seed_%'
-         OR id LIKE 'vis_live_%'
-    `);
-    deleted.seededEvents = await safeExecCount(`
-      DELETE FROM nws_analytics_events
-      WHERE session_id LIKE 's_seed_%'
-         OR visitor_id LIKE 'v_seed_%'
-    `);
+    // 4. Purge All Analytics Visits & Events (Elimina ogni visita storica/test)
+    deleted.seededVisits = await safeExecCount(`DELETE FROM nws_visits`);
+    deleted.seededEvents = await safeExecCount(`DELETE FROM nws_analytics_events`);
 
     // 5. Purge Test/Demo News & Seeded Transparency Docs
     try {

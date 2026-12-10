@@ -8843,8 +8843,9 @@ Genera una risposta in formato JSON con questi due campi:
               const lDel = await queryDbStrict(`DELETE FROM nws_mondial_listings WHERE NOT EXISTS (SELECT 1 FROM citizens c WHERE c.id = nws_mondial_listings.seller_citizen_id) OR UPPER(TRIM(seller_code)) IN ('NWS-CIT-002', 'NWS-SOV-001') RETURNING id`).catch(() => []);
               deleted.listings = lDel?.length || 0;
 
-              const vDel = await queryDbStrict(`DELETE FROM nws_visits WHERE session_id LIKE 's_seed_%' OR visitor_id LIKE 'v_seed_%' OR id LIKE 'vis_live_%' RETURNING id`).catch(() => []);
+              const vDel = await queryDbStrict(`DELETE FROM nws_visits RETURNING id`).catch(() => []);
               deleted.seededVisits = vDel?.length || 0;
+              await queryDbStrict(`DELETE FROM nws_analytics_events`).catch(() => {});
 
               const nDel = await queryDbStrict(`DELETE FROM nws_news_articles WHERE id LIKE 'art-test-%' OR id LIKE 'art-verify-%' OR id LIKE 'art-synth-%' OR id ~ '^art-1(0[1-9]|1[0-1])$' RETURNING id`).catch(() => []);
               deleted.testNews = nDel?.length || 0;
